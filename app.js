@@ -384,7 +384,48 @@ const SAMPLE_LESSON_3 = {
   ],
 };
 
-const COURSE_LESSONS = [DEMO_LESSON, SAMPLE_LESSON_2, SAMPLE_LESSON_3];
+const BUILT_IN_LESSONS = [DEMO_LESSON, SAMPLE_LESSON_2, SAMPLE_LESSON_3];
+const NC3_OUTLINE = Array.isArray(window.NC3_OUTLINE) ? window.NC3_OUTLINE : [];
+
+function createLessonPlaceholder(reference, index) {
+  const number = reference.number || `Lesson ${index + 1}`;
+  return {
+    id: `nc3-${String(index + 1).padStart(2, "0")}`,
+    number,
+    title: reference.topic || number,
+    subtitle: "AI 原创仿写 · 根据课程大纲生成",
+    outlineTopic: reference.topic || "",
+    outlineGrammar: Array.isArray(reference.grammar) ? reference.grammar : [],
+    patterns: [],
+    paragraphs: [],
+    generated: false,
+    builtIn: false,
+  };
+}
+
+function buildCourseCatalog() {
+  const total = Math.max(60, NC3_OUTLINE.length, BUILT_IN_LESSONS.length);
+  return Array.from({ length: total }, (_, index) => {
+    const reference = NC3_OUTLINE[index] || {
+      number: `Lesson ${index + 1}`,
+      topic: `Lesson ${index + 1}`,
+      grammar: [],
+    };
+    const builtIn = BUILT_IN_LESSONS[index];
+    if (builtIn) {
+      return {
+        ...builtIn,
+        outlineTopic: reference.topic,
+        outlineGrammar: Array.isArray(reference.grammar) ? reference.grammar : [],
+        builtIn: true,
+        generated: true,
+      };
+    }
+    return createLessonPlaceholder(reference, index);
+  });
+}
+
+const COURSE_LESSONS = buildCourseCatalog();
 
 function getCurrentLesson() {
   return (
@@ -415,6 +456,190 @@ function isCourseComplete() {
     !getNextLesson() &&
     state.lessonProgress[`${runtime.lessonId}:day-2`]?.stages?.wrapup === true
   );
+}
+
+function isLessonReady(lesson = getCurrentLesson()) {
+  return Boolean(
+    lesson &&
+      Array.isArray(lesson.patterns) &&
+      lesson.patterns.length >= 3 &&
+      Array.isArray(lesson.paragraphs) &&
+      lesson.paragraphs.length > 0 &&
+      lesson.paragraphs.every(
+        (paragraph) =>
+          paragraph &&
+          typeof paragraph.en === "string" &&
+          typeof paragraph.zh === "string" &&
+          Array.isArray(paragraph.sentences) &&
+          paragraph.sentences.length > 0,
+      ),
+  );
+}
+
+function normalizeGeneratedLesson(lesson, reference, index) {
+  if (!lesson || typeof lesson !== "object") throw new Error("生成结果不是有效对象");
+  const rawPatterns = Array.isArray(lesson.patterns) ? lesson.patterns.slice(0, 3) : [];
+  const rawParagraphs = Array.isArray(lesson.paragraphs) ? lesson.paragraphs.slice(0, 3) : [];
+  if (rawPatterns.length < 3) throw new Error("生成结果缺少 3 个核心句型");
+  if (rawParagraphs.length < 3) throw new Error("生成结果缺少 3 段课文");
+
+  const patterns = rawPatterns.map((pattern, patternIndex) => ({
+    id: `p${patternIndex + 1}`,
+    title: String(pattern.title || reference.grammar?.[patternIndex] || `Pattern ${patternIndex + 1}`),
+    explanation: String(pattern.explanation || "结合上下文理解并使用这个结构。"),
+    example: String(pattern.example || ""),
+  }));
+
+  let sentenceIndex = 0;
+  const paragraphs = rawParagraphs.map((paragraph) => {
+    const rawSentences = Array.isArray(paragraph.sentences) ? paragraph.sentences.slice(0, 3) : [];
+    if (rawSentences.length < 3) throw new Error("每段课文需要 3 个逐句回译句对");
+    const sentences = rawSentences.map((sentence, indexInParagraph) => {
+      sentenceIndex += 1;
+      const patternId = /^p[1-3]$/.test(String(sentence.patternId))
+        ? String(sentence.patternId)
+        : `p${(indexInParagraph % 3) + 1}`;
+      const en = String(sentence.en || "").trim();
+      const zh = String(sentence.zh || "").trim();
+      if (!en || !zh) throw new Error("逐句回译内容不完整");
+      return {
+        id: `l${index + 1}s${sentenceIndex}`,
+        en,
+        zh,
+        patternId,
+      };
+    });
+    return {
+      en: sentences.map((sentence) => sentence.en).join(" "),
+      zh: sentences.map((sentence) => sentence.zh).join(" "),
+      sentences,
+    };
+  });
+
+  return {
+    id: `nc3-${String(index + 1).padStart(2, "0")}`,
+    number: reference.number || `Lesson ${index + 1}`,
+    title: String(lesson.title || reference.topic || `Lesson ${index + 1}`),
+    subtitle: "AI 原创仿写 · 根据课程大纲生成",
+    outlineTopic: reference.topic || "",
+    outlineGrammar: Array.isArray(reference.grammar) ? reference.grammar : [],
+    patterns,
+    paragraphs,
+    generated: true,
+    builtIn: false,
+    generatedAt: new Date().toISOString(),
+    generationModel: state.settings.api.model,
+  };
+}
+
+function hydrateGeneratedLessons() {
+  const cache = state.generatedLessons || {};
+  COURSE_LESSONS.forEach((lesson, index) => {
+    if (lesson.builtIn) return;
+    const reference = {
+      number: lesson.number,
+      topic: lesson.outlineTopic,
+      grammar: lesson.outlineGrammar,
+    };
+    COURSE_LESSONS[index] = createLessonPlaceholder(reference, index);
+    const cached = cache[lesson.id];
+    if (!cached) return;
+    try {
+      COURSE_LESSONS[index] = normalizeGeneratedLesson(
+        cached,
+        reference,
+        index,
+      );
+    } catch {
+      // Ignore invalid cached content and regenerate it on demand.
+    }
+  });
+}
+
+function getLessonReference(lessonId) {
+  const index = COURSE_LESSONS.findIndex((lesson) => lesson.id === lessonId);
+  if (index < 0) return null;
+  const lesson = COURSE_LESSONS[index];
+  return {
+    index,
+    number: lesson.number,
+    topic: lesson.outlineTopic || lesson.title,
+    grammar: lesson.outlineGrammar || [],
+  };
+}
+
+async function ensureLessonReady(lessonId = runtime.lessonId) {
+  const index = COURSE_LESSONS.findIndex((lesson) => lesson.id === lessonId);
+  if (index < 0) throw new Error("找不到指定课程");
+  const lesson = COURSE_LESSONS[index];
+  if (isLessonReady(lesson)) return lesson;
+  if (runtime.generation.promises.has(lessonId)) return runtime.generation.promises.get(lessonId);
+
+  const reference = getLessonReference(lessonId);
+  const request = (async () => {
+    if (
+      !state.settings.api.enabled ||
+      !state.settings.api.apiKey.trim() ||
+      !state.settings.api.baseUrl.trim() ||
+      !state.settings.api.model.trim()
+    ) {
+      throw new Error("请先在设置中启用并填写 AI 接口，再生成新课程");
+    }
+    runtime.generation.loading = true;
+    runtime.generation.lessonId = lessonId;
+    runtime.generation.error = "";
+    renderApp();
+
+    const systemPrompt = [
+      "You design original English micro-lessons for Chinese adult learners.",
+      "Never reproduce, quote, paraphrase, or closely imitate any copyrighted textbook passage.",
+      "Use only the supplied topic and grammar goals as educational constraints.",
+      "Return strict JSON only. Do not wrap it in markdown.",
+      "Create exactly 3 patterns and exactly 3 paragraphs.",
+      "Each paragraph must contain exactly 3 sentences, for 9 sentence pairs total.",
+      "Write natural B1-B2 American English, 130-180 words total.",
+      "The Chinese translation must be accurate and natural.",
+      "Schema: {\"title\":\"English title\",\"patterns\":[{\"title\":\"grammar pattern\",\"explanation\":\"short Chinese explanation\",\"example\":\"original English example\"}],\"paragraphs\":[{\"sentences\":[{\"en\":\"one sentence\",\"zh\":\"Chinese translation\",\"patternId\":\"p1\"}]}]}",
+    ].join(" ");
+    const content = await callChatCompletion([
+      { role: "system", content: systemPrompt },
+      {
+        role: "user",
+        content: JSON.stringify({
+          lesson_number: reference.number,
+          topic: reference.topic,
+          grammar_goals: reference.grammar,
+        }),
+      },
+    ], 0.7);
+
+    let parsed;
+    try {
+      parsed = JSON.parse(content);
+    } catch {
+      throw new Error("AI 返回的内容不是合法 JSON，请重试");
+    }
+    const generated = normalizeGeneratedLesson(parsed, reference, index);
+    COURSE_LESSONS[index] = generated;
+    state.generatedLessons = state.generatedLessons || {};
+    state.generatedLessons[lessonId] = generated;
+    saveState();
+    runtime.generation.error = "";
+    return generated;
+  })()
+    .catch((error) => {
+      runtime.generation.error = error.message || "课程生成失败";
+      throw error;
+    })
+    .finally(() => {
+      runtime.generation.loading = false;
+      runtime.generation.lessonId = "";
+      runtime.generation.promises.delete(lessonId);
+      renderApp();
+    });
+
+  runtime.generation.promises.set(lessonId, request);
+  return request;
 }
 
 function deriveStoredCoursePosition(lessonProgress = {}) {
@@ -560,12 +785,13 @@ function formatShortDate(value) {
 
 function defaultState() {
   return {
-    version: 3,
+    version: 4,
     currentLessonId: COURSE_LESSONS[0].id,
     currentDay: 1,
     cards: SEED_CARDS.map((card) => ({ ...card })),
     mistakes: [],
     writingEntries: [],
+    generatedLessons: {},
     lessonProgress: {},
     activityDates: [],
     settings: {
@@ -622,6 +848,10 @@ function loadState() {
       cards: Array.isArray(parsed.cards) ? parsed.cards : base.cards,
       mistakes: Array.isArray(parsed.mistakes) ? parsed.mistakes : [],
       writingEntries: Array.isArray(parsed.writingEntries) ? parsed.writingEntries : [],
+      generatedLessons:
+        parsed.generatedLessons && typeof parsed.generatedLessons === "object"
+          ? parsed.generatedLessons
+          : {},
       lessonProgress:
         parsed.lessonProgress && typeof parsed.lessonProgress === "object"
           ? parsed.lessonProgress
@@ -639,6 +869,7 @@ function loadState() {
 }
 
 let state = loadState();
+hydrateGeneratedLessons();
 
 const runtime = {
   activeTab: "home",
@@ -663,6 +894,12 @@ const runtime = {
     index: 0,
     aiLoading: false,
   },
+  generation: {
+    loading: false,
+    lessonId: "",
+    error: "",
+    promises: new Map(),
+  },
   audio: {
     speaking: false,
     paused: false,
@@ -682,6 +919,7 @@ const runtime = {
   filters: {
     cards: "all",
     cardSearch: "",
+    courseSearch: "",
     mistakes: "open",
   },
   modal: null,
@@ -847,6 +1085,7 @@ function renderHeader() {
 function renderBottomNav() {
   const items = [
     { id: "home", label: "首页", icon: "home" },
+    { id: "courses", label: "课程", icon: "layers" },
     { id: "study", label: "训练", icon: "book" },
     { id: "writing", label: "写作", icon: "pencil" },
     { id: "cards", label: "卡片", icon: "layers" },
@@ -985,7 +1224,10 @@ function renderHome() {
             <div>
               <h3>${escapeHTML(lesson.title)}</h3>
               <p>${escapeHTML(lesson.number)} · 第 ${getCurrentLessonIndex() + 1}/${COURSE_LESSONS.length} 课 · 2 天完成</p>
-              <button class="text-link button ghost small" data-action="go-study" type="button" style="margin-top:10px">进入课文</button>
+              <div class="inline-actions" style="margin-top:10px">
+                <button class="button ghost small" data-action="go-study" type="button">进入课文</button>
+                <button class="button secondary small" data-tab="courses" type="button">切换课程</button>
+              </div>
             </div>
           </div>
         </section>
@@ -1639,7 +1881,140 @@ function renderWrapupStage(progress) {
   `;
 }
 
+function getCourseStatus(lesson) {
+  const day1 = state.lessonProgress[`${lesson.id}:day-1`]?.stages?.wrapup === true;
+  const day2 = state.lessonProgress[`${lesson.id}:day-2`]?.stages?.wrapup === true;
+  if (day1 && day2) return { label: "已完成", className: "success" };
+  if (lesson.id === runtime.lessonId) return { label: "当前课程", className: "active" };
+  if (day1) return { label: "Day 2", className: "warning" };
+  if (isLessonReady(lesson)) return { label: "可学习", className: "" };
+  return { label: "待生成", className: "muted" };
+}
+
+function canGenerateLessons() {
+  return Boolean(
+    state.settings.api.enabled &&
+      state.settings.api.apiKey.trim() &&
+      state.settings.api.baseUrl.trim() &&
+      state.settings.api.model.trim(),
+  );
+}
+
+function renderCourses() {
+  const search = runtime.filters.courseSearch.trim().toLowerCase();
+  const lessons = COURSE_LESSONS.filter((lesson) => {
+    if (!search) return true;
+    return [lesson.number, lesson.title, lesson.outlineTopic, ...(lesson.outlineGrammar || [])]
+      .join(" ")
+      .toLowerCase()
+      .includes(search);
+  });
+
+  return `
+    <main class="main">
+      <section class="screen">
+        <p class="eyebrow">NC3 · 60 LESSONS</p>
+        <h1 class="page-title">课程选择</h1>
+        <p class="page-subtitle">复习任意课程，或继续当前学习进度。未生成的课程会在进入时按需创建。</p>
+
+        <section class="section">
+          <div class="field">
+            <label for="course-search">搜索课程</label>
+            <input class="input" id="course-search" data-course-search type="search" value="${escapeHTML(runtime.filters.courseSearch)}" placeholder="课号、主题或语法点" />
+          </div>
+        </section>
+
+        <section class="section">
+          <div class="section-head">
+            <h2 class="section-title">全部课程</h2>
+            <span class="section-note">${lessons.length} / ${COURSE_LESSONS.length}</span>
+          </div>
+          <div class="course-list">
+            ${lessons
+              .map((lesson) => {
+                const status = getCourseStatus(lesson);
+                const index = COURSE_LESSONS.indexOf(lesson);
+                const showTopic =
+                  lesson.outlineTopic && lesson.outlineTopic.trim() !== lesson.title.trim();
+                return `
+                  <button class="course-card ${lesson.id === runtime.lessonId ? "active" : ""}" data-action="select-lesson" data-lesson-id="${lesson.id}" type="button">
+                    <span class="course-index">${String(index + 1).padStart(2, "0")}</span>
+                    <span class="course-main">
+                      <span class="course-topline">
+                        <strong>${escapeHTML(lesson.number)}</strong>
+                        <span class="pill ${status.className}">${status.label}</span>
+                      </span>
+                      <span class="course-title">${escapeHTML(lesson.title)}</span>
+                      ${showTopic ? `<span class="course-topic">${escapeHTML(lesson.outlineTopic)}</span>` : ""}
+                      <span class="course-grammar">${(lesson.outlineGrammar || []).slice(0, 3).map(escapeHTML).join(" · ")}</span>
+                    </span>
+                    ${icon("chevronRight", "sm")}
+                  </button>
+                `;
+              })
+              .join("")}
+          </div>
+        </section>
+      </section>
+    </main>
+  `;
+}
+
+function renderLessonGeneration() {
+  const lesson = getCurrentLesson();
+  const isLoading =
+    runtime.generation.loading && runtime.generation.lessonId === lesson.id;
+  const apiReady = canGenerateLessons();
+  const grammar = lesson.outlineGrammar || [];
+
+  return `
+    <div class="generation-panel">
+      <div class="generation-symbol">${icon(isLoading ? "sparkles" : "brain")}</div>
+      <div class="panel-kicker">${escapeHTML(lesson.number)}</div>
+      <h2 class="panel-title">${escapeHTML(lesson.outlineTopic || lesson.title)}</h2>
+      <p class="panel-text">${isLoading ? "正在生成原创仿写课文、翻译和逐句回译内容。" : "进入本课前需要先生成原创仿写内容。"}</p>
+      <div class="grammar-chips">
+        ${grammar.map((item) => `<span>${escapeHTML(item)}</span>`).join("")}
+      </div>
+      ${
+        isLoading
+          ? `<div class="generation-progress"><span></span></div>`
+          : runtime.generation.error
+            ? `<div class="generation-error">${escapeHTML(runtime.generation.error)}</div>`
+            : !apiReady
+              ? `<div class="generation-error">请先配置 AI 接口，再生成新课程。</div>`
+              : ""
+      }
+      <div class="panel-actions" style="justify-content:center">
+        ${
+          apiReady
+            ? `<button class="button" data-action="generate-lesson" type="button" ${isLoading ? "disabled" : ""}>${icon("sparkles", "sm")} ${runtime.generation.error ? "重新生成" : "生成课程"}</button>`
+            : `<button class="button" data-action="go-settings" type="button">${icon("settings", "sm")} 配置 API</button>`
+        }
+        <button class="button secondary" data-tab="courses" type="button">选择其他课程</button>
+      </div>
+    </div>
+  `;
+}
+
+function startLessonGeneration(lessonId = runtime.lessonId) {
+  if (!canGenerateLessons()) return;
+  if (runtime.generation.loading && runtime.generation.lessonId === lessonId) return;
+  runtime.generation.error = "";
+  ensureLessonReady(lessonId)
+    .then(() => {
+      if (!isLessonReady(COURSE_LESSONS.find((lesson) => lesson.id === lessonId))) return;
+      toast("课程已生成并保存到本机。");
+    })
+    .catch((error) => {
+      toast(error.message || "课程生成失败，请重试。");
+    });
+}
+
 function renderStageContent() {
+  if (!isLessonReady(getCurrentLesson())) {
+    return renderLessonGeneration();
+  }
   const progress = getProgress();
   switch (runtime.currentStage) {
     case "warmup":
@@ -2194,7 +2569,7 @@ function renderSettings() {
       <section class="screen">
         <p class="eyebrow">本地偏好</p>
         <h1 class="page-title">设置</h1>
-        <p class="page-subtitle">应用可以纯本地使用。API 用于额外的 AI 回译批改和写作点评，密钥只保存在当前浏览器。</p>
+        <p class="page-subtitle">应用可以纯本地使用。API 用于按需生成课程、AI 回译批改和写作点评，密钥只保存在当前浏览器。</p>
 
         <section class="section">
           <div class="section-head">
@@ -2205,7 +2580,7 @@ function renderSettings() {
             <div class="settings-row" style="padding-top:0">
               <div>
                 <strong>启用 AI 批改</strong>
-                <p>回译批改和写作点评使用 Chat Completions，AI 美音使用 Audio Speech 接口。</p>
+                <p>课程生成、回译批改和写作点评使用 Chat Completions，AI 美音使用 Audio Speech 接口。</p>
               </div>
               <label class="switch">
                 <input type="checkbox" id="api-enabled" ${api.enabled ? "checked" : ""} />
@@ -2290,7 +2665,7 @@ function renderSettings() {
             </div>
             <div class="install-note">
               ${icon("shield", "sm")}
-              <span>训练记录不会上传。只有当你点击“AI 批改”或“AI 深度点评”时，对应文本才会发送到你配置的接口。</span>
+              <span>训练记录不会上传。生成新课程时会发送课程编号、主题和语法点；AI 批改或写作点评只发送对应文本。</span>
             </div>
           </div>
         </section>
@@ -2302,6 +2677,9 @@ function renderSettings() {
 function renderApp() {
   let screen = "";
   switch (runtime.activeTab) {
+    case "courses":
+      screen = renderCourses();
+      break;
     case "study":
       screen = renderStudy();
       break;
@@ -2426,6 +2804,7 @@ function setStudyPosition(lessonId, day) {
   stopLessonAudio(false);
   runtime.lessonId = lesson.id;
   runtime.lessonDay = nextDay;
+  runtime.generation.error = "";
   state.currentLessonId = lesson.id;
   state.currentDay = nextDay;
   runtime.review = { queueIds: [], index: 0, revealed: false };
@@ -2436,6 +2815,9 @@ function setStudyPosition(lessonId, day) {
   const nextStage =
     STAGES.find((stage) => !progress.stages[stage.id]) || STAGES[STAGES.length - 1];
   switchStage(nextStage.id);
+  if (!isLessonReady(lesson)) {
+    window.setTimeout(() => startLessonGeneration(lesson.id), 0);
+  }
 }
 
 function setLessonDay(day) {
@@ -2933,6 +3315,7 @@ function importData(file) {
           api: { ...defaultState().settings.api, ...(imported.settings?.api || {}) },
         },
       };
+      hydrateGeneratedLessons();
       saveState();
       runtime.lessonId = COURSE_LESSONS.some((lesson) => lesson.id === state.currentLessonId)
         ? state.currentLessonId
@@ -2952,6 +3335,7 @@ function resetData() {
   if (!window.confirm("确定恢复初始数据吗？当前卡片、错题和学习记录会被清除。")) return;
   if (speechSupported()) window.speechSynthesis.cancel();
   state = defaultState();
+  hydrateGeneratedLessons();
   saveState();
   runtime.lessonId = COURSE_LESSONS[0].id;
   runtime.lessonDay = 1;
@@ -2961,6 +3345,12 @@ function resetData() {
   runtime.timer.remaining = runtime.timer.totalSeconds;
   runtime.review = { queueIds: [], index: 0, revealed: false };
   runtime.output.index = 0;
+  runtime.generation = {
+    loading: false,
+    lessonId: "",
+    error: "",
+    promises: new Map(),
+  };
   runtime.audio = {
     speaking: false,
     paused: false,
@@ -3144,10 +3534,23 @@ function submitOutput(ai = false) {
 }
 
 function navigate(tab) {
-  if (!["home", "study", "writing", "cards", "mistakes", "settings"].includes(tab)) return;
+  if (!["home", "courses", "study", "writing", "cards", "mistakes", "settings"].includes(tab)) return;
   runtime.activeTab = tab;
   renderApp();
+  if (tab === "study" && !isLessonReady(getCurrentLesson()) && canGenerateLessons()) {
+    window.setTimeout(() => startLessonGeneration(runtime.lessonId), 0);
+  }
   window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function selectLessonFromCatalog(lessonId) {
+  const lesson = COURSE_LESSONS.find((item) => item.id === lessonId);
+  if (!lesson) return;
+  const day1Done = state.lessonProgress[`${lesson.id}:day-1`]?.stages?.wrapup === true;
+  const day2Done = state.lessonProgress[`${lesson.id}:day-2`]?.stages?.wrapup === true;
+  const day = day1Done && !day2Done ? 2 : 1;
+  runtime.activeTab = "study";
+  setStudyPosition(lesson.id, day);
 }
 
 app.addEventListener("click", (event) => {
@@ -3178,6 +3581,7 @@ app.addEventListener("click", (event) => {
   switch (action) {
     case "go-study":
     case "continue-study": {
+      if (action === "continue-study") runtime.activeTab = "study";
       const progress = getProgress();
       const nextStage = STAGES.find((stage) => !progress.stages[stage.id]);
       const allStagesDone = !nextStage;
@@ -3192,6 +3596,9 @@ app.addEventListener("click", (event) => {
       } else {
         navigate("study");
       }
+      if (!isLessonReady(getCurrentLesson())) {
+        window.setTimeout(() => startLessonGeneration(runtime.lessonId), 0);
+      }
       break;
     }
     case "go-cards":
@@ -3199,6 +3606,12 @@ app.addEventListener("click", (event) => {
       break;
     case "go-settings":
       navigate("settings");
+      break;
+    case "select-lesson":
+      selectLessonFromCatalog(target.dataset.lessonId);
+      break;
+    case "generate-lesson":
+      startLessonGeneration(runtime.lessonId);
       break;
     case "open-stage":
       runtime.activeTab = "study";
@@ -3365,6 +3778,17 @@ app.addEventListener("click", (event) => {
 });
 
 app.addEventListener("input", (event) => {
+  if (event.target.matches("[data-course-search]")) {
+    runtime.filters.courseSearch = event.target.value;
+    const cursor = event.target.selectionStart;
+    renderApp();
+    const input = document.querySelector("[data-course-search]");
+    if (input) {
+      input.focus();
+      input.setSelectionRange(cursor, cursor);
+    }
+  }
+
   if (event.target.matches("[data-card-search]")) {
     runtime.filters.cardSearch = event.target.value;
     const cursor = event.target.selectionStart;
@@ -3468,3 +3892,6 @@ if (speechSupported()) {
 }
 
 renderApp();
+if (!isLessonReady(getCurrentLesson()) && canGenerateLessons()) {
+  window.setTimeout(() => startLessonGeneration(runtime.lessonId), 0);
+}
