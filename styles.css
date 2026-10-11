@@ -2190,6 +2190,15 @@ select:focus-visible,
   line-height: 1.5;
 }
 
+.settings-subsection-title {
+  margin: 20px 0 12px;
+  padding-top: 16px;
+  color: var(--ink);
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 850;
+}
+
 .switch {
   position: relative;
   flex: 0 0 44px;

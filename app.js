@@ -577,12 +577,7 @@ async function ensureLessonReady(lessonId = runtime.lessonId) {
 
   const reference = getLessonReference(lessonId);
   const request = (async () => {
-    if (
-      !state.settings.api.enabled ||
-      !state.settings.api.apiKey.trim() ||
-      !state.settings.api.baseUrl.trim() ||
-      !state.settings.api.model.trim()
-    ) {
+    if (!textApiReady()) {
       throw new Error("请先在设置中启用并填写 AI 接口，再生成新课程");
     }
     runtime.generation.loading = true;
@@ -785,7 +780,7 @@ function formatShortDate(value) {
 
 function defaultState() {
   return {
-    version: 4,
+    version: 5,
     currentLessonId: COURSE_LESSONS[0].id,
     currentDay: 1,
     cards: SEED_CARDS.map((card) => ({ ...card })),
@@ -799,8 +794,10 @@ function defaultState() {
         enabled: false,
         baseUrl: "https://api.openai.com/v1",
         model: "gpt-4o-mini",
+        ttsBaseUrl: "https://api.openai.com/v1",
         ttsModel: "gpt-4o-mini-tts",
-        ttsVoice: "alloy",
+        ttsVoice: "marin",
+        ttsApiKey: "",
         apiKey: "",
       },
       dailyGoalMinutes: 30,
@@ -1325,6 +1322,35 @@ function speechSupported() {
   return "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
 }
 
+function textApiReady() {
+  const api = state.settings.api;
+  return Boolean(
+    api.enabled &&
+      api.baseUrl.trim() &&
+      api.model.trim() &&
+      api.apiKey.trim(),
+  );
+}
+
+function resolvedTtsBaseUrl() {
+  const api = state.settings.api;
+  return String(api.ttsBaseUrl || api.baseUrl || "").trim();
+}
+
+function resolvedTtsApiKey() {
+  const api = state.settings.api;
+  const ttsBaseUrl = resolvedTtsBaseUrl();
+  const sameAsTextProvider = ttsBaseUrl === String(api.baseUrl || "").trim();
+  return String(api.ttsApiKey || (sameAsTextProvider ? api.apiKey : "")).trim();
+}
+
+function ttsApiReady() {
+  const api = state.settings.api;
+  const ttsBaseUrl = resolvedTtsBaseUrl();
+  const ttsApiKey = resolvedTtsApiKey();
+  return Boolean(api.enabled && ttsBaseUrl && api.ttsModel.trim() && ttsApiKey);
+}
+
 function lessonSpeechText() {
   return getCurrentLesson().paragraphs.map((paragraph) => paragraph.en).join(" ... ");
 }
@@ -1379,11 +1405,8 @@ function readableVoiceName(voice) {
 
 function renderAudioPlayer() {
   const browserSupported = speechSupported();
-  const apiReady =
-    state.settings.api.enabled &&
-    state.settings.api.apiKey.trim() &&
-    state.settings.api.baseUrl.trim() &&
-    state.settings.api.ttsModel.trim();
+  const apiReady = ttsApiReady();
+  const iosBrowser = /iPhone|iPad|iPod/i.test(navigator.userAgent);
   const supported = runtime.audio.mode === "ai" ? apiReady : browserSupported;
   const voices = getAmericanVoices();
   const selectedVoice = getSelectedSpeechVoice();
@@ -1399,7 +1422,7 @@ function renderAudioPlayer() {
   const actionIcon = active ? "pause" : "play";
   const voiceLabel =
     runtime.audio.mode === "ai"
-      ? `AI 美音 · ${state.settings.api.ttsVoice || "alloy"}`
+      ? `AI 美音 · ${state.settings.api.ttsVoice || "marin"}`
       : readableVoiceName(selectedVoice);
 
   return `
@@ -1448,7 +1471,13 @@ function renderAudioPlayer() {
           ${icon("stop", "sm")} 停止
         </button>
       </div>
-      ${runtime.audio.mode === "ai" && !apiReady ? `<p class="audio-tip">请先在设置中配置 API、语音模型和声线。</p>` : ""}
+      ${
+        runtime.audio.mode === "ai" && !apiReady
+          ? `<p class="audio-tip">请先在设置中配置独立的语音 API、语音模型和声线。</p>`
+          : runtime.audio.mode === "browser" && iosBrowser
+            ? `<p class="audio-tip">iPhone 的 Enhanced/Premium 声线可能不会向 Safari 网页开放；若 Ava Enhanced 未出现，请使用 AI 美音。</p>`
+            : ""
+      }
     </section>
   `;
 }
@@ -1511,29 +1540,30 @@ function toggleLessonAudio() {
 }
 
 function audioSpeechEndpoint() {
-  const baseUrl = state.settings.api.baseUrl.replace(/\/+$/, "");
+  const baseUrl = resolvedTtsBaseUrl().replace(/\/+$/, "");
   return baseUrl.endsWith("/audio/speech") ? baseUrl : `${baseUrl}/audio/speech`;
 }
 
 async function createAITTSAudio() {
   const requestId = runtime.audio.requestId;
-  const { apiKey, ttsModel, ttsVoice } = state.settings.api;
+  const { ttsModel, ttsVoice } = state.settings.api;
+  const speechApiKey = resolvedTtsApiKey();
   const speechBody = {
     model: ttsModel,
-    voice: ttsVoice || "alloy",
+    voice: ttsVoice || "marin",
     input: lessonSpeechText(),
     response_format: "mp3",
     speed: Math.max(0.75, Math.min(1.15, runtime.audio.rate)),
   };
   if (/gpt-4o/i.test(ttsModel)) {
     speechBody.instructions =
-      "Speak in a warm, natural American English accent at a clear learning pace.";
+      "Read like a warm, natural American audiobook narrator for an English learner. Use relaxed phrasing, clear consonants, gentle sentence-final pauses, and avoid an announcer or robotic tone.";
   }
   const response = await fetch(audioSpeechEndpoint(), {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: `Bearer ${speechApiKey}`,
     },
     body: JSON.stringify(speechBody),
   });
@@ -1579,14 +1609,8 @@ async function createAITTSAudio() {
 }
 
 function toggleAIAudio() {
-  const api = state.settings.api;
-  if (
-    !api.enabled ||
-    !api.apiKey.trim() ||
-    !api.baseUrl.trim() ||
-    !api.ttsModel.trim()
-  ) {
-    toast("请先在设置中配置 AI 语音接口。");
+  if (!ttsApiReady()) {
+    toast("请先在设置中配置独立的语音接口和语音 API Key。");
     runtime.activeTab = "settings";
     renderApp();
     return;
@@ -1733,7 +1757,7 @@ function renderOutputStage(progress) {
       <textarea class="textarea english" id="output-answer" data-output-id="${sentence.id}" placeholder="Type your English sentence here...">${escapeHTML(answer)}</textarea>
       <div class="counter-row">
         <span>${answer ? `${answer.trim().split(/\s+/).filter(Boolean).length} words` : "不会写也可以先尝试，再来做卡"}</span>
-        <span>API ${state.settings.api.enabled && state.settings.api.apiKey ? "已启用" : "未配置"}</span>
+        <span>文本 API ${textApiReady() ? "已启用" : "未配置"}</span>
       </div>
     </div>
 
@@ -1892,12 +1916,7 @@ function getCourseStatus(lesson) {
 }
 
 function canGenerateLessons() {
-  return Boolean(
-    state.settings.api.enabled &&
-      state.settings.api.apiKey.trim() &&
-      state.settings.api.baseUrl.trim() &&
-      state.settings.api.model.trim(),
-  );
+  return textApiReady();
 }
 
 function renderCourses() {
@@ -2498,11 +2517,7 @@ function renderWriting() {
   const words = countWritingWords(runtime.writing.draft);
   const latest = state.writingEntries.find((entry) => entry.id === runtime.writing.resultId);
   const ready = words >= 50;
-  const apiReady =
-    state.settings.api.enabled &&
-    state.settings.api.apiKey.trim() &&
-    state.settings.api.baseUrl.trim() &&
-    state.settings.api.model.trim();
+  const apiReady = textApiReady();
 
   return `
     <main class="main">
@@ -2562,25 +2577,27 @@ function renderWriting() {
 
 function renderSettings() {
   const api = state.settings.api;
-  const apiReady = api.enabled && api.apiKey.trim() && api.baseUrl.trim() && api.model.trim();
+  const textReady = textApiReady();
+  const voiceReady = ttsApiReady();
+  const apiConfigured = api.enabled && (textReady || voiceReady);
 
   return `
     <main class="main">
       <section class="screen">
         <p class="eyebrow">本地偏好</p>
         <h1 class="page-title">设置</h1>
-        <p class="page-subtitle">应用可以纯本地使用。API 用于按需生成课程、AI 回译批改和写作点评，密钥只保存在当前浏览器。</p>
+        <p class="page-subtitle">文本接口用于生成课程和批改，语音接口用于 AI 美音。两套服务可以分别配置，密钥只保存在当前浏览器。</p>
 
         <section class="section">
           <div class="section-head">
             <h2 class="section-title">AI 接口</h2>
-            <span class="pill ${apiReady ? "success" : ""}">${apiReady ? "已配置" : "未配置"}</span>
+            <span class="pill ${apiConfigured ? "success" : ""}">${apiConfigured ? "已启用" : "未配置"}</span>
           </div>
           <div class="surface" style="padding:16px">
             <div class="settings-row" style="padding-top:0">
               <div>
-                <strong>启用 AI 批改</strong>
-                <p>课程生成、回译批改和写作点评使用 Chat Completions，AI 美音使用 Audio Speech 接口。</p>
+                <strong>启用 AI 功能</strong>
+                <p>课程生成和批改使用文本接口，AI 美音使用独立的语音接口。</p>
               </div>
               <label class="switch">
                 <input type="checkbox" id="api-enabled" ${api.enabled ? "checked" : ""} />
@@ -2589,22 +2606,35 @@ function renderSettings() {
             </div>
 
             <div class="field">
-              <label for="api-base-url">Base URL</label>
+              <label for="api-base-url">文本服务 Base URL</label>
               <input class="input" id="api-base-url" value="${escapeHTML(api.baseUrl)}" placeholder="https://api.openai.com/v1" autocomplete="off" />
             </div>
             <div class="field">
-              <label for="api-model">模型名称</label>
+              <label for="api-model">文本模型</label>
               <input class="input" id="api-model" value="${escapeHTML(api.model)}" placeholder="gpt-4o-mini" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="api-key">文本 API Key</label>
+              <input class="input" id="api-key" type="password" value="${escapeHTML(api.apiKey)}" placeholder="sk-..." autocomplete="off" />
+              <p class="field-hint">DeepSeek 等文本服务填写在这里，用于课程生成、回译批改和写作点评。</p>
+            </div>
+
+            <div class="settings-subsection-title">AI 美音</div>
+            <div class="field">
+              <label for="api-tts-base-url">语音服务 Base URL</label>
+              <input class="input" id="api-tts-base-url" value="${escapeHTML(api.ttsBaseUrl || "https://api.openai.com/v1")}" placeholder="https://api.openai.com/v1" autocomplete="off" />
             </div>
             <div class="field">
               <label for="api-tts-model">语音模型</label>
               <input class="input" id="api-tts-model" value="${escapeHTML(api.ttsModel || "gpt-4o-mini-tts")}" placeholder="gpt-4o-mini-tts" autocomplete="off" />
-              <p class="field-hint">用于“AI 美音”整篇课文朗读，音频不会上传到 Codex 存储。</p>
+              <p class="field-hint">DeepSeek 暂不提供 Audio Speech 接口，请填写 OpenAI 或兼容的语音服务。</p>
             </div>
             <div class="field">
               <label for="api-tts-voice">美音声线</label>
               <select class="select" id="api-tts-voice">
                 ${[
+                  ["marin", "Marin · 自然推荐"],
+                  ["cedar", "Cedar · 自然推荐"],
                   ["alloy", "Alloy · 中性自然"],
                   ["nova", "Nova · 清晰女声"],
                   ["coral", "Coral · 明亮女声"],
@@ -2620,9 +2650,9 @@ function renderSettings() {
               </select>
             </div>
             <div class="field">
-              <label for="api-key">API Key</label>
-              <input class="input" id="api-key" type="password" value="${escapeHTML(api.apiKey)}" placeholder="sk-..." autocomplete="off" />
-              <p class="field-hint">纯前端应用无法隐藏密钥。请只在自己的设备上使用，并建议配置访问范围受限的密钥。</p>
+              <label for="api-tts-api-key">语音 API Key</label>
+              <input class="input" id="api-tts-api-key" type="password" value="${escapeHTML(api.ttsApiKey || "")}" placeholder="sk-..." autocomplete="off" />
+              <p class="field-hint">纯前端应用无法隐藏密钥。语音 Key 与 DeepSeek Key 分开保存，建议使用权限受限的密钥。</p>
             </div>
             <div class="panel-actions">
               <button class="button" data-action="save-api" type="button">保存接口设置</button>
@@ -3228,12 +3258,7 @@ function requestWritingAI() {
     toast(`还需要 ${50 - words} 个词才能点评。`);
     return;
   }
-  if (
-    !state.settings.api.enabled ||
-    !state.settings.api.apiKey.trim() ||
-    !state.settings.api.baseUrl.trim() ||
-    !state.settings.api.model.trim()
-  ) {
+  if (!textApiReady()) {
     toast("请先在设置中启用并填写 AI 接口。");
     return;
   }
@@ -3255,33 +3280,49 @@ function requestWritingAI() {
 }
 
 function testApiConnection() {
-  if (!state.settings.api.apiKey.trim()) {
-    toast("请先填写 API Key。");
+  const textReady = textApiReady();
+  const voiceReady = ttsApiReady();
+  if (!textReady && !voiceReady) {
+    toast("请至少完整配置文本接口或语音接口。");
     return;
   }
-  toast("接口配置已就绪，AI 批改或写作点评时会发起请求。");
+  if (!textReady) {
+    toast("语音接口已就绪；文本接口未完整配置。");
+    return;
+  }
+  if (!voiceReady) {
+    toast("文本接口已就绪；语音接口未完整配置。");
+    return;
+  }
+  toast("文本接口和语音接口均已就绪。");
 }
 
 function updateSettingsFromForm() {
   const enabled = document.querySelector("#api-enabled")?.checked || false;
   const baseUrl = document.querySelector("#api-base-url")?.value.trim() || "";
   const model = document.querySelector("#api-model")?.value.trim() || "";
+  const ttsBaseUrl = document.querySelector("#api-tts-base-url")?.value.trim() || "";
   const ttsModel = document.querySelector("#api-tts-model")?.value.trim() || "gpt-4o-mini-tts";
-  const ttsVoice = document.querySelector("#api-tts-voice")?.value || "alloy";
+  const ttsVoice = document.querySelector("#api-tts-voice")?.value || "marin";
   const apiKey = document.querySelector("#api-key")?.value || "";
-  state.settings.api = { enabled, baseUrl, model, ttsModel, ttsVoice, apiKey };
+  const ttsApiKey = document.querySelector("#api-tts-api-key")?.value || "";
+  state.settings.api = {
+    enabled,
+    baseUrl,
+    model,
+    ttsBaseUrl,
+    ttsModel,
+    ttsVoice,
+    ttsApiKey,
+    apiKey,
+  };
   saveState();
 }
 
 function saveApi() {
   updateSettingsFromForm();
-  if (
-    state.settings.api.enabled &&
-    (!state.settings.api.baseUrl ||
-      !state.settings.api.model ||
-      !state.settings.api.ttsModel)
-  ) {
-    toast("启用 AI 前，请填写 Base URL、文本模型和语音模型。");
+  if (state.settings.api.enabled && !textApiReady() && !ttsApiReady()) {
+    toast("请至少完整配置文本接口或语音接口。");
     return;
   }
   toast("接口设置已保存。");
@@ -3510,7 +3551,7 @@ function submitOutput(ai = false) {
     return;
   }
 
-  if (!state.settings.api.enabled || !state.settings.api.apiKey) {
+  if (!textApiReady()) {
     toast("请先在设置中启用并填写 AI 接口。");
     runtime.activeTab = "settings";
     renderApp();

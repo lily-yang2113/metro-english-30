@@ -38,11 +38,13 @@ python -m http.server 4173
 
 打开“设置”，填写：
 
-- `Base URL`：OpenAI 兼容接口，例如 `https://api.openai.com/v1`
-- `模型名称`：例如 `gpt-4o-mini`
+- `文本服务 Base URL`：课程生成和批改的 OpenAI 兼容接口，例如 DeepSeek 或 OpenAI
+- `文本模型`：例如 `deepseek-chat`、`gpt-4o-mini`
+- `文本 API Key`：只保存在当前浏览器
+- `语音服务 Base URL`：AI 美音使用，例如 `https://api.openai.com/v1`
 - `语音模型`：例如 `gpt-4o-mini-tts`
-- `美音声线`：可选 Alloy、Nova、Coral、Sage、Ash、Onyx
-- `API Key`：只保存在当前浏览器
+- `美音声线`：可选 Marin、Cedar、Alloy、Nova、Coral、Sage、Ash、Onyx
+- `语音 API Key`：与文本 Key 分开保存
 
 启用后，进入未生成的课程时应用会按需生成原创仿写课文；在回译页点击“AI 批改”，或在写作页点击“AI 深度点评”时也会请求：
 
@@ -50,7 +52,7 @@ python -m http.server 4173
 POST {Base URL}/chat/completions
 ```
 
-接口需允许浏览器跨域访问。纯前端应用无法隐藏 API Key，请使用权限受限的测试密钥，不要在公共设备上保存。课程生成只发送课号、主题和语法点；课文整篇朗读使用浏览器内置英语语音，不依赖 API，也不会使用麦克风。
+接口需允许浏览器跨域访问。纯前端应用无法隐藏 API Key，请使用权限受限的测试密钥，不要在公共设备上保存。DeepSeek 目前不提供 Audio Speech 接口，因此 AI 美音需要单独配置 OpenAI 或其他兼容语音服务。课程生成只发送课号、主题和语法点；课文整篇朗读使用系统语音或独立语音 API，不会使用麦克风。
 
 ## 课程内容说明
 
