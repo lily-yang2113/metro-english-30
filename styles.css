@@ -1285,6 +1285,14 @@ select:focus-visible,
   line-height: 1.5;
 }
 
+.audio-tip.audio-error {
+  padding: 9px 10px;
+  color: #8f3c2d;
+  background: #fff0eb;
+  border-radius: 8px;
+  word-break: break-word;
+}
+
 .note {
   padding: 12px 13px;
   background: var(--warning-soft);

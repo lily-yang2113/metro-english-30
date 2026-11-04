@@ -913,6 +913,7 @@ const runtime = {
     rate: 0.9,
     voiceURI: "",
     mode: "browser",
+    error: "",
     aiLoading: false,
     aiUrl: "",
     aiAudio: null,
@@ -1496,7 +1497,9 @@ function renderAudioPlayer() {
         </button>
       </div>
       ${
-        runtime.audio.mode === "ai" && !apiReady
+        runtime.audio.mode === "ai" && runtime.audio.error
+          ? `<p class="audio-tip audio-error">${escapeHTML(runtime.audio.error)}</p>`
+          : runtime.audio.mode === "ai" && !apiReady
           ? `<p class="audio-tip">请先在设置中配置独立的语音 API、语音模型和声线。</p>`
           : runtime.audio.mode === "browser" && iosBrowser
             ? `<p class="audio-tip">iPhone 的 Enhanced/Premium 声线可能不会向 Safari 网页开放；若 Ava Enhanced 未出现，请使用 AI 美音。</p>`
@@ -1568,14 +1571,14 @@ function audioSpeechEndpoint() {
   return baseUrl.endsWith("/audio/speech") ? baseUrl : `${baseUrl}/audio/speech`;
 }
 
-async function createAITTSAudio() {
+async function createAITTSAudio(text = lessonSpeechText()) {
   const requestId = runtime.audio.requestId;
   const { ttsModel, ttsVoice } = state.settings.api;
   const speechApiKey = resolvedTtsApiKey();
   const speechBody = {
     model: ttsModel,
     voice: ttsVoice || "marin",
-    input: lessonSpeechText(),
+    input: text,
     response_format: "mp3",
     speed: Math.max(0.75, Math.min(1.15, runtime.audio.rate)),
   };
@@ -1600,6 +1603,7 @@ async function createAITTSAudio() {
   const blob = await response.blob();
   if (requestId !== runtime.audio.requestId) throw new Error("语音生成已取消");
   if (!blob.size) throw new Error("语音接口没有返回音频数据");
+  runtime.audio.error = "";
   if (runtime.audio.aiUrl) URL.revokeObjectURL(runtime.audio.aiUrl);
   runtime.audio.aiUrl = URL.createObjectURL(blob);
   const audio = new Audio(runtime.audio.aiUrl);
@@ -1655,11 +1659,11 @@ function toggleAIAudio() {
   createAITTSAudio()
     .then((newAudio) => newAudio.play())
     .catch((error) => {
-      toast(`${error.message}，已切回设备自然美音。`);
-      runtime.audio.mode = "browser";
+      runtime.audio.error = `${error.message}。请求地址：${audioSpeechEndpoint()}`;
+      runtime.audio.mode = "ai";
       runtime.audio.aiLoading = false;
       renderApp();
-      window.setTimeout(() => toggleLessonAudio(), 0);
+      toast("AI 美音失败，具体错误已显示在播放器下方。");
     })
     .finally(() => {
       runtime.audio.aiLoading = false;
@@ -2837,6 +2841,7 @@ function renderSettings() {
             <div class="field">
               <label for="api-tts-base-url">语音服务 Base URL</label>
               <input class="input" id="api-tts-base-url" value="${escapeHTML(api.ttsBaseUrl || "https://api.openai.com/v1")}" placeholder="https://api.openai.com/v1" autocomplete="off" />
+              <p class="field-hint">当前支持 OpenAI 兼容的 POST /audio/speech 接口；MiniMax T2A、Azure Speech 等不同协议需要单独适配。</p>
             </div>
             <div class="field">
               <label for="api-tts-model">语音模型</label>
@@ -2868,9 +2873,11 @@ function renderSettings() {
               <input class="input" id="api-tts-api-key" type="password" value="${escapeHTML(api.ttsApiKey || "")}" placeholder="sk-..." autocomplete="off" />
               <p class="field-hint">纯前端应用无法隐藏密钥。语音 Key 与 DeepSeek Key 分开保存，建议使用权限受限的密钥。</p>
             </div>
+            ${runtime.audio.error ? `<div class="generation-error">${escapeHTML(runtime.audio.error)}</div>` : ""}
             <div class="panel-actions">
               <button class="button" data-action="save-api" type="button">保存接口设置</button>
               <button class="button secondary" data-action="test-api" type="button">测试连接</button>
+              <button class="button secondary" data-action="test-tts" type="button">测试语音</button>
             </div>
           </div>
         </section>
@@ -3655,6 +3662,29 @@ function testApiConnection() {
   toast("文本接口和语音接口均已就绪。");
 }
 
+function testTTSConnection() {
+  if (!ttsApiReady()) {
+    toast("请先完整填写语音服务 Base URL、语音模型和语音 API Key。");
+    return;
+  }
+  runtime.audio.error = "";
+  runtime.audio.aiLoading = true;
+  renderApp();
+  createAITTSAudio("Hello. This is a short natural American English voice test.")
+    .then((audio) => {
+      toast("语音接口请求成功，正在播放测试音频。");
+      return audio.play();
+    })
+    .catch((error) => {
+      runtime.audio.error = `${error.message}。请求地址：${audioSpeechEndpoint()}`;
+      toast("语音接口测试失败，错误已显示在设置页。");
+    })
+    .finally(() => {
+      runtime.audio.aiLoading = false;
+      renderApp();
+    });
+}
+
 function updateSettingsFromForm() {
   const enabled = document.querySelector("#api-enabled")?.checked || false;
   const baseUrl = document.querySelector("#api-base-url")?.value.trim() || "";
@@ -3683,6 +3713,7 @@ function saveApi() {
     toast("请至少完整配置文本接口或语音接口。");
     return;
   }
+  if (ttsApiReady()) runtime.audio.error = "";
   toast("接口设置已保存。");
   renderApp();
 }
@@ -3769,6 +3800,7 @@ function resetData() {
     rate: 0.9,
     voiceURI: "",
     mode: "browser",
+    error: "",
     aiLoading: false,
     aiUrl: "",
     aiAudio: null,
@@ -4305,6 +4337,10 @@ app.addEventListener("click", (event) => {
     case "test-api":
       updateSettingsFromForm();
       testApiConnection();
+      break;
+    case "test-tts":
+      updateSettingsFromForm();
+      testTTSConnection();
       break;
     case "export-data":
       exportData();
