@@ -780,10 +780,11 @@ function formatShortDate(value) {
 
 function defaultState() {
   return {
-    version: 5,
+    version: 6,
     currentLessonId: COURSE_LESSONS[0].id,
     currentDay: 1,
     cards: SEED_CARDS.map((card) => ({ ...card })),
+    words: [],
     mistakes: [],
     writingEntries: [],
     generatedLessons: {},
@@ -843,6 +844,7 @@ function loadState() {
       currentLessonId,
       currentDay,
       cards: Array.isArray(parsed.cards) ? parsed.cards : base.cards,
+      words: Array.isArray(parsed.words) ? parsed.words : [],
       mistakes: Array.isArray(parsed.mistakes) ? parsed.mistakes : [],
       writingEntries: Array.isArray(parsed.writingEntries) ? parsed.writingEntries : [],
       generatedLessons:
@@ -890,6 +892,14 @@ const runtime = {
   output: {
     index: 0,
     aiLoading: false,
+    questionLoading: false,
+    pendingQuestion: "",
+  },
+  wordReview: {
+    active: false,
+    queueIds: [],
+    index: 0,
+    revealed: false,
   },
   generation: {
     loading: false,
@@ -917,6 +927,8 @@ const runtime = {
     cards: "all",
     cardSearch: "",
     courseSearch: "",
+    wordSearch: "",
+    words: "all",
     mistakes: "open",
   },
   modal: null,
@@ -964,6 +976,7 @@ function getProgress(day = runtime.lessonDay, lessonId = runtime.lessonId) {
       addedPatterns: [],
       notes: [],
       outputs: {},
+      outputQuestions: {},
       createdAt: new Date().toISOString(),
     };
   }
@@ -978,6 +991,10 @@ function getProgress(day = runtime.lessonDay, lessonId = runtime.lessonId) {
   progress.addedPatterns = Array.isArray(progress.addedPatterns) ? progress.addedPatterns : [];
   progress.notes = Array.isArray(progress.notes) ? progress.notes : [];
   progress.outputs = progress.outputs && typeof progress.outputs === "object" ? progress.outputs : {};
+  progress.outputQuestions =
+    progress.outputQuestions && typeof progress.outputQuestions === "object"
+      ? progress.outputQuestions
+      : {};
   return progress;
 }
 
@@ -1010,6 +1027,25 @@ function getDueCards(limit = 5) {
       return (b.successStreak || 0) - (a.successStreak || 0);
     })
     .slice(0, limit);
+}
+
+const WORD_REVIEW_INTERVALS = [1, 2, 4, 7, 15, 30];
+
+function getDueWords(limit = 99) {
+  const today = dateKey();
+  return state.words
+    .filter((word) => !word.mastered && word.dueDate <= today)
+    .sort((a, b) => {
+      if (a.dueDate !== b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+      return String(a.word).localeCompare(String(b.word));
+    })
+    .slice(0, limit);
+}
+
+function getWordReviewLabel(word) {
+  if (word.mastered) return "已完成全部复习";
+  if (word.dueDate <= dateKey()) return "今天复习";
+  return `${formatShortDate(dateFromKey(word.dueDate))} 复习`;
 }
 
 function getMasteredPatternCount() {
@@ -1086,6 +1122,7 @@ function renderBottomNav() {
     { id: "study", label: "训练", icon: "book" },
     { id: "writing", label: "写作", icon: "pencil" },
     { id: "cards", label: "卡片", icon: "layers" },
+    { id: "words", label: "单词", icon: "graduation" },
     { id: "mistakes", label: "错题", icon: "notebook" },
     { id: "settings", label: "设置", icon: "settings" },
   ];
@@ -1112,7 +1149,6 @@ function renderHome() {
   const lesson = getCurrentLesson();
   const progress = getProgress();
   const completedStages = STAGES.filter((stage) => progress.stages[stage.id]).length;
-  const dueCount = getDueCards(99).length;
   const nextStage =
     STAGES.find((stage) => !progress.stages[stage.id]) || STAGES[STAGES.length - 1];
   const progressPercent = (completedStages / STAGES.length) * 100;
@@ -1170,22 +1206,10 @@ function renderHome() {
             <h2 class="section-title">学习概览</h2>
             <span class="section-note">数据保存在本机</span>
           </div>
-          <div class="stats-grid">
+          <div class="stats-grid single">
             <article class="stat">
-              <span class="stat-label">今日待复习</span>
-              <strong class="stat-value">${dueCount}<small>张</small></strong>
-            </article>
-            <article class="stat">
-              <span class="stat-label">连续学习</span>
-              <strong class="stat-value">${calculateStreak()}<small>天</small></strong>
-            </article>
-            <article class="stat">
-              <span class="stat-label">已掌握句型</span>
-              <strong class="stat-value">${getMasteredPatternCount()}<small>个</small></strong>
-            </article>
-            <article class="stat">
-              <span class="stat-label">已学课文</span>
-              <strong class="stat-value">${getCompletedLessonCount()}<small>课</small></strong>
+              <span class="stat-label">学习总天数</span>
+              <strong class="stat-value">${state.activityDates.length}<small>天</small></strong>
             </article>
           </div>
         </section>
@@ -1768,7 +1792,11 @@ function renderOutputStage(progress) {
       </button>
     </div>
 
-    ${result ? renderOutputResult(sentence, result) : ""}
+    ${result ? renderOutputResult(sentence, result, progress) : ""}
+
+    <div class="panel-actions output-reset-actions">
+      <button class="button danger-soft small" data-action="reset-output" type="button">${icon("reset", "sm")} 重置本日回译</button>
+    </div>
 
     <div class="panel-actions" style="justify-content:space-between;margin-top:18px">
       <button class="button secondary small" data-action="prev-sentence" type="button" ${runtime.output.index === 0 ? "disabled" : ""}>
@@ -1781,8 +1809,9 @@ function renderOutputStage(progress) {
   `;
 }
 
-function renderOutputResult(sentence, result) {
+function renderOutputResult(sentence, result, progress) {
   const diff = compareTokens(result.answer || "", sentence.en);
+  const questions = progress.outputQuestions?.[sentence.id] || [];
   return `
     <div class="score-header">
       <div class="score-main">
@@ -1804,6 +1833,37 @@ function renderOutputResult(sentence, result) {
     ${
       result.feedback
         ? `<div class="feedback ${result.ai ? "ai" : ""}">${escapeHTML(result.feedback)}</div>`
+        : ""
+    }
+
+    ${
+      result.score < 100
+        ? `<section class="output-qa">
+            <div class="section-head">
+              <h4>追问错误原因</h4>
+              <span class="section-note">AI 解答</span>
+            </div>
+            ${
+              questions.length
+                ? `<div class="output-qa-history">${questions
+                    .map(
+                      (item) => `
+                        <div class="output-qa-item">
+                          <p class="output-qa-question"><strong>你问：</strong>${escapeHTML(item.question)}</p>
+                          <p class="output-qa-answer">${escapeHTML(item.answer)}</p>
+                        </div>
+                      `,
+                    )
+                    .join("")}</div>`
+                : ""
+            }
+            <textarea class="textarea" id="output-question" rows="2" placeholder="例如：为什么这里必须用过去完成时？">${escapeHTML(runtime.output.pendingQuestion || "")}</textarea>
+            <div class="panel-actions">
+              <button class="button secondary small" data-action="ask-output-question" type="button" ${runtime.output.questionLoading ? "disabled" : ""}>
+                ${runtime.output.questionLoading ? `解答中 <span class="loading-dots"><i></i><i></i><i></i></span>` : `${icon("sparkles", "sm")} 提问`}
+              </button>
+            </div>
+          </section>`
         : ""
     }
   `;
@@ -2200,6 +2260,160 @@ function renderCards() {
                 <p>换个筛选条件，或新建一张卡片。</p>
               </div>
             `
+        }
+      </section>
+    </main>
+  `;
+}
+
+function renderWordReview() {
+  const queue = runtime.wordReview.queueIds
+    .map((id) => state.words.find((word) => word.id === id))
+    .filter(Boolean);
+  const word = queue[runtime.wordReview.index];
+
+  if (!word) {
+    runtime.wordReview.active = false;
+    return `
+      <main class="main"><section class="screen">
+        <div class="empty-state surface">
+          <div class="empty-symbol">${icon("check")}</div>
+          <h3>本轮单词复习完成</h3>
+          <p>下一次复习时间会按照艾宾浩斯间隔自动安排。</p>
+          <button class="button" data-action="stop-word-review" type="button">返回单词本</button>
+        </div>
+      </section></main>`;
+  }
+
+  return `
+    <main class="main">
+      <section class="screen">
+        <p class="eyebrow">艾宾浩斯复习 · ${runtime.wordReview.index + 1}/${queue.length}</p>
+        <h1 class="page-title">先回忆，再看释义</h1>
+        <p class="page-subtitle">当前阶段 ${(word.stage || 0) + 1}/${WORD_REVIEW_INTERVALS.length}</p>
+
+        <section class="section">
+          <div class="focus-panel word-review-panel">
+            <p class="word-review-source">${escapeHTML(word.source || "手动收录")}</p>
+            <h2 class="word-review-word">${escapeHTML(word.word)}</h2>
+            ${
+              runtime.wordReview.revealed
+                ? `<div class="word-review-answer">
+                    <p>${escapeHTML(word.meaning)}</p>
+                    ${word.example ? `<blockquote>${escapeHTML(word.example)}</blockquote>` : ""}
+                  </div>`
+                : `<p class="word-review-hint">先在心里说出中文意思，再查看答案。</p>`
+            }
+          </div>
+        </section>
+
+        <div class="panel-actions">
+          ${
+            runtime.wordReview.revealed
+              ? `<button class="button success" data-action="word-remembered" type="button">${icon("check", "sm")} 记住了</button>
+                 <button class="button danger-soft" data-action="word-forgotten" type="button">忘记了，明天再来</button>`
+              : `<button class="button block large" data-action="reveal-word" type="button">${icon("eye", "sm")} 查看释义</button>`
+          }
+          <button class="button secondary small" data-action="stop-word-review" type="button">结束复习</button>
+        </div>
+      </section>
+    </main>
+  `;
+}
+
+function renderWords() {
+  if (runtime.wordReview.active) return renderWordReview();
+
+  const today = dateKey();
+  const search = runtime.filters.wordSearch.trim().toLowerCase();
+  let words = [...state.words];
+  if (runtime.filters.words === "due") {
+    words = words.filter((word) => !word.mastered && word.dueDate <= today);
+  } else if (runtime.filters.words === "mastered") {
+    words = words.filter((word) => word.mastered);
+  }
+  if (search) {
+    words = words.filter((word) =>
+      [word.word, word.meaning, word.example, word.source]
+        .join(" ")
+        .toLowerCase()
+        .includes(search),
+    );
+  }
+  words.sort((a, b) => {
+    if (a.mastered !== b.mastered) return Number(a.mastered) - Number(b.mastered);
+    return String(a.dueDate).localeCompare(String(b.dueDate));
+  });
+  const dueCount = getDueWords(999).length;
+
+  return `
+    <main class="main">
+      <section class="screen">
+        <p class="eyebrow">单词本 · ${state.words.length} 个</p>
+        <div class="section-head" style="align-items:center">
+          <h1 class="page-title">单词复习</h1>
+          <button class="button small" data-action="open-add-word" type="button">${icon("plus", "sm")} 收录</button>
+        </div>
+        <p class="page-subtitle">按 1、2、4、7、15、30 天的间隔复习；忘记后从第一天重新开始。</p>
+
+        <section class="section">
+          <div class="word-review-banner">
+            <div>
+              <span>今天待复习</span>
+              <strong>${dueCount}</strong>
+              <small>个单词</small>
+            </div>
+            <button class="button on-dark small" data-action="start-word-review" type="button" ${dueCount ? "" : "disabled"}>开始复习</button>
+          </div>
+        </section>
+
+        <div class="segmented">
+          <button class="${runtime.filters.words === "all" ? "active" : ""}" data-filter-words="all" type="button">全部 ${state.words.length}</button>
+          <button class="${runtime.filters.words === "due" ? "active" : ""}" data-filter-words="due" type="button">待复习 ${dueCount}</button>
+          <button class="${runtime.filters.words === "mastered" ? "active" : ""}" data-filter-words="mastered" type="button">已完成 ${state.words.filter((word) => word.mastered).length}</button>
+        </div>
+
+        <div class="field" style="margin-top:12px">
+          <label for="word-search" class="sr-only">搜索单词</label>
+          <input class="input" id="word-search" data-word-search value="${escapeHTML(runtime.filters.wordSearch)}" placeholder="搜索单词、释义或例句" />
+        </div>
+
+        <div class="section-head" style="margin-top:18px">
+          <h2 class="section-title">${words.length} 个单词</h2>
+          <span class="section-note">本地保存</span>
+        </div>
+
+        ${
+          words.length
+            ? `<div class="word-list">${words
+                .map(
+                  (word) => `
+                    <article class="word-card">
+                      <div class="word-card-top">
+                        <div>
+                          <h3>${escapeHTML(word.word)}</h3>
+                          <p>${escapeHTML(word.meaning)}</p>
+                        </div>
+                        <div class="card-tools">
+                          <button class="tool-button" data-action="edit-word" data-word-id="${word.id}" type="button" aria-label="编辑单词">${icon("pencil", "sm")}</button>
+                          <button class="tool-button delete" data-action="delete-word" data-word-id="${word.id}" type="button" aria-label="删除单词">${icon("trash", "sm")}</button>
+                        </div>
+                      </div>
+                      ${word.example ? `<blockquote>${escapeHTML(word.example)}</blockquote>` : ""}
+                      <div class="card-meta">
+                        <span class="meta-chip">${word.mastered ? "全部阶段完成" : `阶段 ${(word.stage || 0) + 1}/${WORD_REVIEW_INTERVALS.length}`}</span>
+                        <span class="meta-chip">${getWordReviewLabel(word)}</span>
+                        ${word.source ? `<span class="meta-chip">${escapeHTML(word.source)}</span>` : ""}
+                      </div>
+                    </article>
+                  `,
+                )
+                .join("")}</div>`
+            : `<div class="empty-state surface">
+                <div class="empty-symbol">${icon("graduation")}</div>
+                <h3>还没有收录单词</h3>
+                <p>点击“收录”，把今天遇到的生词加入单词本。</p>
+              </div>`
         }
       </section>
     </main>
@@ -2669,7 +2883,7 @@ function renderSettings() {
             <div class="settings-row" style="padding-top:0">
               <div>
                 <strong>本地数据</strong>
-                <p>${state.cards.length} 张卡片 · ${state.writingEntries.length} 篇写作 · ${state.mistakes.length} 条错题 · ${state.activityDates.length} 个学习日</p>
+                <p>${state.cards.length} 张卡片 · ${state.words.length} 个单词 · ${state.writingEntries.length} 篇写作 · ${state.mistakes.length} 条错题 · ${state.activityDates.length} 个学习日</p>
               </div>
               <span class="pill success">已自动保存</span>
             </div>
@@ -2718,6 +2932,9 @@ function renderApp() {
       break;
     case "cards":
       screen = renderCards();
+      break;
+    case "words":
+      screen = renderWords();
       break;
     case "mistakes":
       screen = renderMistakes();
@@ -2798,6 +3015,49 @@ function renderModal() {
     return;
   }
 
+  if (runtime.modal.type === "word") {
+    const editingId = runtime.modal.wordId;
+    const word = editingId ? state.words.find((item) => item.id === editingId) : null;
+    modalRoot.innerHTML = `
+      <div class="modal-backdrop" data-action="close-modal">
+        <section class="modal" role="dialog" aria-modal="true" aria-labelledby="word-modal-title" data-modal-panel>
+          <div class="modal-head">
+            <div>
+              <h2 id="word-modal-title">${word ? "编辑单词" : "收录新单词"}</h2>
+              <p>正面显示英文，背面显示中文释义和可选例句。</p>
+            </div>
+            <button class="icon-button" data-action="close-modal" type="button" aria-label="关闭">${icon("x")}</button>
+          </div>
+          <form id="word-form" data-word-id="${word?.id || ""}">
+            <div class="modal-body">
+              <div class="field">
+                <label for="word-text">英文单词或短语</label>
+                <input class="input english" id="word-text" value="${escapeHTML(word?.word || "")}" required placeholder="例如：dismiss" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="word-meaning">中文释义</label>
+                <textarea class="textarea" id="word-meaning" required placeholder="例如：不予理会；打消">${escapeHTML(word?.meaning || "")}</textarea>
+              </div>
+              <div class="field">
+                <label for="word-example">英文例句（可选）</label>
+                <textarea class="textarea english" id="word-example" placeholder="The story became harder to dismiss.">${escapeHTML(word?.example || "")}</textarea>
+              </div>
+              <div class="field">
+                <label for="word-source">来源（可选）</label>
+                <input class="input" id="word-source" value="${escapeHTML(word?.source || getCurrentLesson().title)}" placeholder="来源课文或场景" />
+              </div>
+            </div>
+            <div class="modal-actions">
+              <button class="button secondary" data-action="close-modal" type="button">取消</button>
+              <button class="button" type="submit">${word ? "保存修改" : "加入单词本"}</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    `;
+    return;
+  }
+
   if (runtime.modal.type === "note") {
     modalRoot.innerHTML = `
       <div class="modal-backdrop" data-action="close-modal">
@@ -2839,6 +3099,8 @@ function setStudyPosition(lessonId, day) {
   state.currentDay = nextDay;
   runtime.review = { queueIds: [], index: 0, revealed: false };
   runtime.output.index = 0;
+  runtime.output.questionLoading = false;
+  runtime.output.pendingQuestion = "";
   saveState();
 
   const progress = getProgress(nextDay);
@@ -2893,6 +3155,8 @@ function switchStage(stageId, shouldRender = true) {
   }
   if (stageId === "output") {
     runtime.output.index = 0;
+    runtime.output.questionLoading = false;
+    runtime.output.pendingQuestion = "";
   }
   if (shouldRender) renderApp();
 }
@@ -3105,6 +3369,7 @@ function recordMistake(sentence, result) {
 function saveOutput(result) {
   const sentence = getLessonSentences()[runtime.output.index];
   const progress = getProgress();
+  runtime.output.pendingQuestion = "";
   progress.outputs[sentence.id] = {
     ...result,
     submittedAt: new Date().toISOString(),
@@ -3118,6 +3383,99 @@ function saveOutput(result) {
     );
   }
   saveState();
+}
+
+function resetOutputTraining() {
+  if (!window.confirm("确定重置本日全部回译答案、追问记录和对应错题吗？")) return;
+  const progress = getProgress();
+  const sentenceIds = new Set(getLessonSentences().map((sentence) => sentence.id));
+  const mistakeIds = new Set(
+    [...sentenceIds].map((sentenceId) => `output:${sentenceId}:${runtime.lessonDay}`),
+  );
+  progress.outputs = {};
+  progress.outputQuestions = {};
+  progress.stages.output = false;
+  state.mistakes = state.mistakes.filter((mistake) => !mistakeIds.has(mistake.id));
+  runtime.output = {
+    index: 0,
+    aiLoading: false,
+    questionLoading: false,
+    pendingQuestion: "",
+  };
+  saveState();
+  renderApp();
+  toast("本日回译已重置，可以重新开始。");
+}
+
+async function callOutputQuestionAI(sentence, result, question) {
+  const previousQuestions = getProgress().outputQuestions?.[sentence.id] || [];
+  return callChatCompletion([
+    {
+      role: "system",
+      content:
+        "You are a patient English grammar coach for a Chinese learner. Answer in clear Chinese. Focus on the learner's specific question about their error. Explain the reason, show the corrected structure, and give one short contrast example when useful. Be concise, plain text only, no markdown table.",
+    },
+    {
+      role: "user",
+      content: JSON.stringify({
+        chinese_prompt: sentence.zh,
+        reference_sentence: sentence.en,
+        learner_sentence: result.answer,
+        local_feedback: result.feedback || "",
+        question,
+        recent_questions: previousQuestions.slice(-3).map((item) => ({
+          question: item.question,
+          answer: item.answer,
+        })),
+      }),
+    },
+  ], 0.2);
+}
+
+function requestOutputQuestion() {
+  const question = (document.querySelector("#output-question")?.value || runtime.output.pendingQuestion || "").trim();
+  if (!question) {
+    toast("请先写下你想了解的问题。");
+    return;
+  }
+  if (!textApiReady()) {
+    toast("追问功能需要先在设置中配置文本 API。");
+    runtime.activeTab = "settings";
+    renderApp();
+    return;
+  }
+  const sentence = getLessonSentences()[runtime.output.index];
+  const progress = getProgress();
+  const result = progress.outputs[sentence.id];
+  if (!result) {
+    toast("请先提交当前句子的英文答案。");
+    return;
+  }
+
+  runtime.output.pendingQuestion = question;
+  runtime.output.questionLoading = true;
+  renderApp();
+  callOutputQuestionAI(sentence, result, question)
+    .then((answer) => {
+      progress.outputQuestions[sentence.id] = progress.outputQuestions[sentence.id] || [];
+      progress.outputQuestions[sentence.id].push({
+        id: `question-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        question,
+        answer: String(answer || "").trim(),
+        createdAt: new Date().toISOString(),
+      });
+      markActivity();
+      saveState();
+      runtime.output.pendingQuestion = "";
+      toast("解答已生成。");
+    })
+    .catch((error) => {
+      toast(`提问失败：${error.message}`);
+    })
+    .finally(() => {
+      runtime.output.questionLoading = false;
+      renderApp();
+    });
 }
 
 async function callChatCompletion(messages, temperature = 0.2) {
@@ -3363,6 +3721,13 @@ function importData(file) {
         : COURSE_LESSONS[0].id;
       runtime.lessonDay = Math.max(1, Math.min(2, Number(state.currentDay) || 1));
       runtime.review = { queueIds: [], index: 0, revealed: false };
+      runtime.output = {
+        index: 0,
+        aiLoading: false,
+        questionLoading: false,
+        pendingQuestion: "",
+      };
+      runtime.wordReview = { active: false, queueIds: [], index: 0, revealed: false };
       toast("备份导入成功。");
       renderApp();
     } catch (error) {
@@ -3385,7 +3750,13 @@ function resetData() {
   runtime.timer.totalSeconds = STAGES[0].minutes * MINUTE;
   runtime.timer.remaining = runtime.timer.totalSeconds;
   runtime.review = { queueIds: [], index: 0, revealed: false };
-  runtime.output.index = 0;
+  runtime.output = {
+    index: 0,
+    aiLoading: false,
+    questionLoading: false,
+    pendingQuestion: "",
+  };
+  runtime.wordReview = { active: false, queueIds: [], index: 0, revealed: false };
   runtime.generation = {
     loading: false,
     lessonId: "",
@@ -3445,6 +3816,94 @@ function handleCardForm(form) {
   closeModal();
   runtime.review = { queueIds: [], index: 0, revealed: false };
   toast(cardId ? "卡片已更新。" : "卡片已创建，明天进入复习。");
+  renderApp();
+}
+
+function handleWordForm(form) {
+  const wordId = form.dataset.wordId;
+  const wordText = document.querySelector("#word-text")?.value.trim() || "";
+  const meaning = document.querySelector("#word-meaning")?.value.trim() || "";
+  const example = document.querySelector("#word-example")?.value.trim() || "";
+  const source = document.querySelector("#word-source")?.value.trim() || getCurrentLesson().title;
+  if (!wordText || !meaning) {
+    toast("请填写英文单词和中文释义。");
+    return;
+  }
+
+  if (wordId) {
+    const word = state.words.find((item) => item.id === wordId);
+    if (word) Object.assign(word, { word: wordText, meaning, example, source });
+  } else {
+    const existing = state.words.find(
+      (item) => item.word.trim().toLowerCase() === wordText.toLowerCase(),
+    );
+    if (existing) {
+      toast("这个单词已经在单词本里。");
+      return;
+    }
+    state.words.unshift({
+      id: `word-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      word: wordText,
+      meaning,
+      example,
+      source,
+      stage: 0,
+      reviewCount: 0,
+      lastReview: null,
+      dueDate: addDays(dateKey(), WORD_REVIEW_INTERVALS[0]),
+      mastered: false,
+      createdAt: new Date().toISOString(),
+    });
+    markActivity();
+  }
+  saveState();
+  closeModal();
+  runtime.wordReview = { active: false, queueIds: [], index: 0, revealed: false };
+  toast(wordId ? "单词已更新。" : "已加入单词本，明天开始第一次复习。");
+  renderApp();
+}
+
+function startWordReview() {
+  const dueWords = getDueWords(999);
+  if (!dueWords.length) {
+    toast("今天没有到期单词。");
+    return;
+  }
+  runtime.wordReview = {
+    active: true,
+    queueIds: dueWords.map((word) => word.id),
+    index: 0,
+    revealed: false,
+  };
+  renderApp();
+}
+
+function reviewWord(success) {
+  const word = state.words.find((item) => item.id === runtime.wordReview.queueIds[runtime.wordReview.index]);
+  if (!word) return;
+  const today = dateKey();
+  if (success) {
+    word.stage = Math.min(WORD_REVIEW_INTERVALS.length, (word.stage || 0) + 1);
+    if (word.stage >= WORD_REVIEW_INTERVALS.length) {
+      word.mastered = true;
+      word.dueDate = "9999-12-31";
+      toast("这个单词已完成全部复习阶段。");
+    } else {
+      word.dueDate = addDays(today, WORD_REVIEW_INTERVALS[word.stage]);
+      toast(`已安排 ${getWordReviewLabel(word)}。`);
+    }
+  } else {
+    word.stage = 0;
+    word.mastered = false;
+    word.dueDate = addDays(today, WORD_REVIEW_INTERVALS[0]);
+    toast("已重置复习阶段，明天再来。");
+  }
+  word.reviewCount = (word.reviewCount || 0) + 1;
+  word.lastReview = new Date().toISOString();
+  markActivity();
+  runtime.wordReview.index += 1;
+  runtime.wordReview.revealed = false;
+  saveState();
   renderApp();
 }
 
@@ -3575,7 +4034,7 @@ function submitOutput(ai = false) {
 }
 
 function navigate(tab) {
-  if (!["home", "courses", "study", "writing", "cards", "mistakes", "settings"].includes(tab)) return;
+  if (!["home", "courses", "study", "writing", "cards", "words", "mistakes", "settings"].includes(tab)) return;
   runtime.activeTab = tab;
   renderApp();
   if (tab === "study" && !isLessonReady(getCurrentLesson()) && canGenerateLessons()) {
@@ -3595,7 +4054,7 @@ function selectLessonFromCatalog(lessonId) {
 }
 
 app.addEventListener("click", (event) => {
-  const target = event.target.closest("[data-action], [data-tab], [data-filter-cards], [data-filter-mistakes]");
+  const target = event.target.closest("[data-action], [data-tab], [data-filter-cards], [data-filter-words], [data-filter-mistakes]");
   if (!target) return;
 
   const tab = target.dataset.tab;
@@ -3607,6 +4066,13 @@ app.addEventListener("click", (event) => {
   const cardFilter = target.dataset.filterCards;
   if (cardFilter) {
     runtime.filters.cards = cardFilter;
+    renderApp();
+    return;
+  }
+
+  const wordFilter = target.dataset.filterWords;
+  if (wordFilter) {
+    runtime.filters.words = wordFilter;
     renderApp();
     return;
   }
@@ -3644,6 +4110,40 @@ app.addEventListener("click", (event) => {
     }
     case "go-cards":
       navigate("cards");
+      break;
+    case "open-add-word":
+      openModal("word");
+      break;
+    case "edit-word":
+      openModal("word", { wordId: target.dataset.wordId });
+      break;
+    case "delete-word": {
+      const word = state.words.find((item) => item.id === target.dataset.wordId);
+      if (word && window.confirm(`确定删除单词 “${word.word}” 吗？`)) {
+        state.words = state.words.filter((item) => item.id !== word.id);
+        runtime.wordReview = { active: false, queueIds: [], index: 0, revealed: false };
+        saveState();
+        toast("单词已删除。");
+        renderApp();
+      }
+      break;
+    }
+    case "start-word-review":
+      startWordReview();
+      break;
+    case "reveal-word":
+      runtime.wordReview.revealed = true;
+      renderApp();
+      break;
+    case "word-remembered":
+      reviewWord(true);
+      break;
+    case "word-forgotten":
+      reviewWord(false);
+      break;
+    case "stop-word-review":
+      runtime.wordReview = { active: false, queueIds: [], index: 0, revealed: false };
+      renderApp();
       break;
     case "go-settings":
       navigate("settings");
@@ -3720,6 +4220,7 @@ app.addEventListener("click", (event) => {
       break;
     case "prev-sentence":
       runtime.output.index = Math.max(0, runtime.output.index - 1);
+      runtime.output.pendingQuestion = "";
       renderApp();
       break;
     case "next-sentence": {
@@ -3728,10 +4229,17 @@ app.addEventListener("click", (event) => {
         completeStage("output");
       } else {
         runtime.output.index += 1;
+        runtime.output.pendingQuestion = "";
         renderApp();
       }
       break;
     }
+    case "reset-output":
+      resetOutputTraining();
+      break;
+    case "ask-output-question":
+      requestOutputQuestion();
+      break;
     case "score-writing":
       scoreWritingLocally();
       break;
@@ -3819,6 +4327,10 @@ app.addEventListener("click", (event) => {
 });
 
 app.addEventListener("input", (event) => {
+  if (event.target.matches("#output-question")) {
+    runtime.output.pendingQuestion = event.target.value;
+  }
+
   if (event.target.matches("[data-course-search]")) {
     runtime.filters.courseSearch = event.target.value;
     const cursor = event.target.selectionStart;
@@ -3835,6 +4347,17 @@ app.addEventListener("input", (event) => {
     const cursor = event.target.selectionStart;
     renderApp();
     const input = document.querySelector("[data-card-search]");
+    if (input) {
+      input.focus();
+      input.setSelectionRange(cursor, cursor);
+    }
+  }
+
+  if (event.target.matches("[data-word-search]")) {
+    runtime.filters.wordSearch = event.target.value;
+    const cursor = event.target.selectionStart;
+    renderApp();
+    const input = document.querySelector("[data-word-search]");
     if (input) {
       input.focus();
       input.setSelectionRange(cursor, cursor);
@@ -3907,6 +4430,8 @@ modalRoot.addEventListener("submit", (event) => {
   event.preventDefault();
   if (event.target.id === "card-form") {
     handleCardForm(event.target);
+  } else if (event.target.id === "word-form") {
+    handleWordForm(event.target);
   } else if (event.target.id === "note-form") {
     handleNoteForm();
   }
