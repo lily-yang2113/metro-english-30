@@ -780,7 +780,7 @@ function formatShortDate(value) {
 
 function defaultState() {
   return {
-    version: 8,
+    version: 9,
     currentLessonId: COURSE_LESSONS[0].id,
     currentDay: 1,
     cards: SEED_CARDS.map((card) => ({ ...card })),
@@ -840,6 +840,11 @@ function loadState() {
       currentDay = 1;
     }
 
+    const apiSettings = { ...base.settings.api, ...(parsed.settings?.api || {}) };
+    if ((Number(parsed.version) || 0) < 9 && apiSettings.ttsVoice === "Charming_Lady") {
+      apiSettings.ttsVoice = "English_Gentle-voiced_man";
+    }
+
     return {
       ...base,
       ...parsed,
@@ -861,7 +866,7 @@ function loadState() {
       settings: {
         ...base.settings,
         ...(parsed.settings || {}),
-        api: { ...base.settings.api, ...(parsed.settings?.api || {}) },
+        api: apiSettings,
       },
     };
   } catch {
@@ -1368,7 +1373,7 @@ const TTS_PROVIDER_DEFAULTS = {
   minimax: {
     baseUrl: "https://api.minimaxi.com/v1",
     model: "speech-2.8-hd",
-    voice: "Charming_Lady",
+    voice: "English_Gentle-voiced_man",
   },
 };
 
@@ -1631,7 +1636,7 @@ async function createAITTSAudio(text = lessonSpeechText()) {
           text,
           stream: false,
           voice_setting: {
-            voice_id: ttsVoice || "Charming_Lady",
+            voice_id: ttsVoice || "English_Gentle-voiced_man",
             speed: speechSpeed,
             vol: 1,
             pitch: 0,
@@ -2975,8 +2980,9 @@ function renderSettings() {
               <label for="api-tts-voice">美音声线</label>
               ${
                 ttsProvider === "minimax"
-                  ? `<input class="input" id="api-tts-voice" list="minimax-voice-options" value="${escapeHTML(ttsVoiceValue)}" placeholder="Charming_Lady" autocomplete="off" />
+                  ? `<input class="input" id="api-tts-voice" list="minimax-voice-options" value="${escapeHTML(ttsVoiceValue)}" placeholder="English_Gentle-voiced_man" autocomplete="off" />
                      <datalist id="minimax-voice-options">
+                       <option value="English_Gentle-voiced_man"></option>
                        <option value="Charming_Lady"></option>
                        <option value="English_Trustworthy_Man"></option>
                      </datalist>`
