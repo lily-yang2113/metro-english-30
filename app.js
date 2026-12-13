@@ -780,7 +780,7 @@ function formatShortDate(value) {
 
 function defaultState() {
   return {
-    version: 6,
+    version: 7,
     currentLessonId: COURSE_LESSONS[0].id,
     currentDay: 1,
     cards: SEED_CARDS.map((card) => ({ ...card })),
@@ -795,9 +795,11 @@ function defaultState() {
         enabled: false,
         baseUrl: "https://api.openai.com/v1",
         model: "gpt-4o-mini",
+        ttsProvider: "openai",
         ttsBaseUrl: "https://api.openai.com/v1",
         ttsModel: "gpt-4o-mini-tts",
         ttsVoice: "marin",
+        ttsGroupId: "",
         ttsApiKey: "",
         apiKey: "",
       },
@@ -1357,9 +1359,27 @@ function textApiReady() {
   );
 }
 
+const TTS_PROVIDER_DEFAULTS = {
+  openai: {
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-4o-mini-tts",
+    voice: "marin",
+  },
+  minimax: {
+    baseUrl: "https://api.minimaxi.com/v1",
+    model: "Speech-2.8-HD",
+    voice: "Charming_Lady",
+  },
+};
+
+function getTtsProvider() {
+  return state.settings.api.ttsProvider === "minimax" ? "minimax" : "openai";
+}
+
 function resolvedTtsBaseUrl() {
   const api = state.settings.api;
-  return String(api.ttsBaseUrl || api.baseUrl || "").trim();
+  const defaults = TTS_PROVIDER_DEFAULTS[getTtsProvider()];
+  return String(api.ttsBaseUrl || defaults.baseUrl || api.baseUrl || "").trim();
 }
 
 function resolvedTtsApiKey() {
@@ -1373,7 +1393,17 @@ function ttsApiReady() {
   const api = state.settings.api;
   const ttsBaseUrl = resolvedTtsBaseUrl();
   const ttsApiKey = resolvedTtsApiKey();
-  return Boolean(api.enabled && ttsBaseUrl && api.ttsModel.trim() && ttsApiKey);
+  const commonReady = Boolean(
+    api.enabled &&
+      ttsBaseUrl &&
+      api.ttsModel.trim() &&
+      api.ttsVoice.trim() &&
+      ttsApiKey,
+  );
+  if (getTtsProvider() === "minimax") {
+    return Boolean(commonReady && api.ttsGroupId.trim());
+  }
+  return commonReady;
 }
 
 function lessonSpeechText() {
@@ -1568,6 +1598,15 @@ function toggleLessonAudio() {
 
 function audioSpeechEndpoint() {
   const baseUrl = resolvedTtsBaseUrl().replace(/\/+$/, "");
+  if (getTtsProvider() === "minimax") {
+    const groupId = encodeURIComponent(state.settings.api.ttsGroupId.trim());
+    if (/\/t2a_v2(?:\?|$)/.test(baseUrl)) {
+      return baseUrl.includes("GroupId=")
+        ? baseUrl
+        : `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}GroupId=${groupId}`;
+    }
+    return `${baseUrl}/t2a_v2?GroupId=${groupId}`;
+  }
   return baseUrl.endsWith("/audio/speech") ? baseUrl : `${baseUrl}/audio/speech`;
 }
 
@@ -1575,14 +1614,36 @@ async function createAITTSAudio(text = lessonSpeechText()) {
   const requestId = runtime.audio.requestId;
   const { ttsModel, ttsVoice } = state.settings.api;
   const speechApiKey = resolvedTtsApiKey();
-  const speechBody = {
-    model: ttsModel,
-    voice: ttsVoice || "marin",
-    input: text,
-    response_format: "mp3",
-    speed: Math.max(0.75, Math.min(1.15, runtime.audio.rate)),
-  };
-  if (/gpt-4o/i.test(ttsModel)) {
+  const provider = getTtsProvider();
+  const speechSpeed = Math.max(0.75, Math.min(1.15, runtime.audio.rate));
+  const speechBody =
+    provider === "minimax"
+      ? {
+          model: ttsModel,
+          text,
+          stream: false,
+          voice_setting: {
+            voice_id: ttsVoice || "Charming_Lady",
+            speed: speechSpeed,
+            vol: 1,
+            pitch: 0,
+          },
+          audio_setting: {
+            sample_rate: 32000,
+            bitrate: 128000,
+            format: "mp3",
+            channel: 1,
+          },
+          language_boost: "English",
+        }
+      : {
+          model: ttsModel,
+          voice: ttsVoice || "marin",
+          input: text,
+          response_format: "mp3",
+          speed: speechSpeed,
+        };
+  if (provider === "openai" && /gpt-4o/i.test(ttsModel)) {
     speechBody.instructions =
       "Read like a warm, natural American audiobook narrator for an English learner. Use relaxed phrasing, clear consonants, gentle sentence-final pauses, and avoid an announcer or robotic tone.";
   }
@@ -1600,7 +1661,40 @@ async function createAITTSAudio(text = lessonSpeechText()) {
     throw new Error(`语音接口返回 ${response.status}: ${detail.slice(0, 160)}`);
   }
 
-  const blob = await response.blob();
+  const contentType = String(response.headers.get("content-type") || "");
+  let blob;
+  if (provider === "minimax" || contentType.includes("application/json")) {
+    const payload = await response.json();
+    const baseStatus = payload?.base_resp;
+    if (baseStatus && Number(baseStatus.status_code) !== 0) {
+      throw new Error(`MiniMax 返回 ${baseStatus.status_code}: ${baseStatus.status_msg || "语音生成失败"}`);
+    }
+    const audioData = payload?.data?.audio || payload?.audio || payload?.data?.audio_file;
+    if (!audioData) throw new Error("MiniMax 没有返回 data.audio");
+    if (/^https?:\/\//i.test(String(audioData))) {
+      const audioResponse = await fetch(String(audioData));
+      if (!audioResponse.ok) throw new Error(`MiniMax 音频下载失败: ${audioResponse.status}`);
+      blob = await audioResponse.blob();
+    } else {
+      const raw = String(audioData).includes(",")
+        ? String(audioData).split(",").pop()
+        : String(audioData);
+      const normalizedAudioData = raw.replace(/\s+/g, "");
+      let bytes;
+      if (/^[0-9a-f]+$/i.test(normalizedAudioData) && normalizedAudioData.length % 2 === 0) {
+        bytes = new Uint8Array(normalizedAudioData.length / 2);
+        for (let i = 0; i < bytes.length; i += 1) {
+          bytes[i] = Number.parseInt(normalizedAudioData.slice(i * 2, i * 2 + 2), 16);
+        }
+      } else {
+        const binary = atob(normalizedAudioData);
+        bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+      }
+      blob = new Blob([bytes], { type: "audio/mpeg" });
+    }
+  } else {
+    blob = await response.blob();
+  }
   if (requestId !== runtime.audio.requestId) throw new Error("语音生成已取消");
   if (!blob.size) throw new Error("语音接口没有返回音频数据");
   runtime.audio.error = "";
@@ -2798,6 +2892,11 @@ function renderSettings() {
   const textReady = textApiReady();
   const voiceReady = ttsApiReady();
   const apiConfigured = api.enabled && (textReady || voiceReady);
+  const ttsProvider = getTtsProvider();
+  const ttsDefaults = TTS_PROVIDER_DEFAULTS[ttsProvider];
+  const ttsBaseValue = api.ttsBaseUrl || ttsDefaults.baseUrl;
+  const ttsModelValue = api.ttsModel || ttsDefaults.model;
+  const ttsVoiceValue = api.ttsVoice || ttsDefaults.voice;
 
   return `
     <main class="main">
@@ -2839,34 +2938,58 @@ function renderSettings() {
 
             <div class="settings-subsection-title">AI 美音</div>
             <div class="field">
-              <label for="api-tts-base-url">语音服务 Base URL</label>
-              <input class="input" id="api-tts-base-url" value="${escapeHTML(api.ttsBaseUrl || "https://api.openai.com/v1")}" placeholder="https://api.openai.com/v1" autocomplete="off" />
-              <p class="field-hint">当前支持 OpenAI 兼容的 POST /audio/speech 接口；MiniMax T2A、Azure Speech 等不同协议需要单独适配。</p>
+              <label for="api-tts-provider">语音供应商</label>
+              <select class="select" id="api-tts-provider" data-tts-provider>
+                <option value="openai" ${ttsProvider === "openai" ? "selected" : ""}>OpenAI 兼容 /audio/speech</option>
+                <option value="minimax" ${ttsProvider === "minimax" ? "selected" : ""}>MiniMax T2A v2</option>
+              </select>
             </div>
             <div class="field">
+              <label for="api-tts-base-url">语音服务 Base URL</label>
+              <input class="input" id="api-tts-base-url" value="${escapeHTML(ttsBaseValue)}" placeholder="${ttsDefaults.baseUrl}" autocomplete="off" />
+              <p class="field-hint">${ttsProvider === "minimax" ? "MiniMax 默认使用 https://api.minimaxi.com/v1，并自动请求 /t2a_v2?GroupId=..." : "OpenAI 兼容接口会自动请求 /audio/speech。"}</p>
+            </div>
+            ${
+              ttsProvider === "minimax"
+                ? `<div class="field">
+                    <label for="api-tts-group-id">Group ID</label>
+                    <input class="input" id="api-tts-group-id" value="${escapeHTML(api.ttsGroupId || "")}" placeholder="MiniMax Group ID" autocomplete="off" />
+                    <p class="field-hint">Group ID 与 API Key 分开填写，只保存在当前浏览器。</p>
+                  </div>`
+                : ""
+            }
+            <div class="field">
               <label for="api-tts-model">语音模型</label>
-              <input class="input" id="api-tts-model" value="${escapeHTML(api.ttsModel || "gpt-4o-mini-tts")}" placeholder="gpt-4o-mini-tts" autocomplete="off" />
-              <p class="field-hint">DeepSeek 暂不提供 Audio Speech 接口，请填写 OpenAI 或兼容的语音服务。</p>
+              <input class="input" id="api-tts-model" value="${escapeHTML(ttsModelValue)}" placeholder="${ttsDefaults.model}" autocomplete="off" />
+              <p class="field-hint">${ttsProvider === "minimax" ? "推荐 Speech-2.8-HD；追求速度可改用 Speech-2.8-Turbo。" : "例如 gpt-4o-mini-tts。"}</p>
             </div>
             <div class="field">
               <label for="api-tts-voice">美音声线</label>
-              <select class="select" id="api-tts-voice">
-                ${[
-                  ["marin", "Marin · 自然推荐"],
-                  ["cedar", "Cedar · 自然推荐"],
-                  ["alloy", "Alloy · 中性自然"],
-                  ["nova", "Nova · 清晰女声"],
-                  ["coral", "Coral · 明亮女声"],
-                  ["sage", "Sage · 温暖女声"],
-                  ["ash", "Ash · 沉稳男声"],
-                  ["onyx", "Onyx · 低沉男声"],
-                ]
-                  .map(
-                    ([value, label]) =>
-                      `<option value="${value}" ${api.ttsVoice === value ? "selected" : ""}>${label}</option>`,
-                  )
-                  .join("")}
-              </select>
+              ${
+                ttsProvider === "minimax"
+                  ? `<input class="input" id="api-tts-voice" list="minimax-voice-options" value="${escapeHTML(ttsVoiceValue)}" placeholder="Charming_Lady" autocomplete="off" />
+                     <datalist id="minimax-voice-options">
+                       <option value="Charming_Lady"></option>
+                       <option value="English_Trustworthy_Man"></option>
+                     </datalist>`
+                  : `<select class="select" id="api-tts-voice">
+                      ${[
+                        ["marin", "Marin · 自然推荐"],
+                        ["cedar", "Cedar · 自然推荐"],
+                        ["alloy", "Alloy · 中性自然"],
+                        ["nova", "Nova · 清晰女声"],
+                        ["coral", "Coral · 明亮女声"],
+                        ["sage", "Sage · 温暖女声"],
+                        ["ash", "Ash · 沉稳男声"],
+                        ["onyx", "Onyx · 低沉男声"],
+                      ]
+                        .map(
+                          ([value, label]) =>
+                            `<option value="${value}" ${ttsVoiceValue === value ? "selected" : ""}>${label}</option>`,
+                        )
+                        .join("")}
+                    </select>`
+              }
             </div>
             <div class="field">
               <label for="api-tts-api-key">语音 API Key</label>
@@ -3689,18 +3812,24 @@ function updateSettingsFromForm() {
   const enabled = document.querySelector("#api-enabled")?.checked || false;
   const baseUrl = document.querySelector("#api-base-url")?.value.trim() || "";
   const model = document.querySelector("#api-model")?.value.trim() || "";
+  const ttsProvider =
+    document.querySelector("#api-tts-provider")?.value === "minimax" ? "minimax" : "openai";
+  const ttsDefaults = TTS_PROVIDER_DEFAULTS[ttsProvider];
   const ttsBaseUrl = document.querySelector("#api-tts-base-url")?.value.trim() || "";
-  const ttsModel = document.querySelector("#api-tts-model")?.value.trim() || "gpt-4o-mini-tts";
-  const ttsVoice = document.querySelector("#api-tts-voice")?.value || "marin";
+  const ttsModel = document.querySelector("#api-tts-model")?.value.trim() || ttsDefaults.model;
+  const ttsVoice = document.querySelector("#api-tts-voice")?.value || ttsDefaults.voice;
+  const ttsGroupId = document.querySelector("#api-tts-group-id")?.value.trim() || "";
   const apiKey = document.querySelector("#api-key")?.value || "";
   const ttsApiKey = document.querySelector("#api-tts-api-key")?.value || "";
   state.settings.api = {
     enabled,
     baseUrl,
     model,
+    ttsProvider,
     ttsBaseUrl,
     ttsModel,
     ttsVoice,
+    ttsGroupId,
     ttsApiKey,
     apiKey,
   };
@@ -4421,6 +4550,22 @@ app.addEventListener("input", (event) => {
 app.addEventListener("change", (event) => {
   if (event.target.matches("#import-file")) {
     importData(event.target.files?.[0]);
+  }
+
+  if (event.target.matches("[data-tts-provider]")) {
+    const provider = event.target.value === "minimax" ? "minimax" : "openai";
+    const previousProvider = getTtsProvider();
+    updateSettingsFromForm();
+    state.settings.api.ttsProvider = provider;
+    if (provider !== previousProvider) {
+      const defaults = TTS_PROVIDER_DEFAULTS[provider];
+      state.settings.api.ttsBaseUrl = defaults.baseUrl;
+      state.settings.api.ttsModel = defaults.model;
+      state.settings.api.ttsVoice = defaults.voice;
+    }
+    runtime.audio.error = "";
+    saveState();
+    renderApp();
   }
 
   if (event.target.matches("[data-audio-rate]")) {

@@ -44,10 +44,11 @@ python -m http.server 4173
 - `文本服务 Base URL`：课程生成和批改的 OpenAI 兼容接口，例如 DeepSeek 或 OpenAI
 - `文本模型`：例如 `deepseek-chat`、`gpt-4o-mini`
 - `文本 API Key`：只保存在当前浏览器
-- `语音服务 Base URL`：AI 美音使用，例如 `https://api.openai.com/v1`
-- `语音模型`：例如 `gpt-4o-mini-tts`
-- `美音声线`：可选 Marin、Cedar、Alloy、Nova、Coral、Sage、Ash、Onyx
-- `语音 API Key`：与文本 Key 分开保存
+- `语音供应商`：可选 OpenAI 兼容 `/audio/speech` 或 MiniMax T2A v2
+- `语音服务 Base URL`：OpenAI 示例 `https://api.openai.com/v1`；MiniMax 示例 `https://api.minimaxi.com/v1`
+- `语音模型`：OpenAI 可用 `gpt-4o-mini-tts`；MiniMax 可用 `Speech-2.8-HD` 或 `Speech-2.8-Turbo`
+- `美音声线`：OpenAI 可选 Marin、Cedar 等；MiniMax 可选 `Charming_Lady`、`English_Trustworthy_Man`
+- `语音 API Key`：与文本 Key 分开保存；MiniMax 还需要填写 `Group ID`
 
 启用后，进入未生成的课程时应用会按需生成原创仿写课文；在回译页点击“AI 批改”，或在写作页点击“AI 深度点评”时也会请求：
 
