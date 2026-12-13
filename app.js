@@ -780,7 +780,7 @@ function formatShortDate(value) {
 
 function defaultState() {
   return {
-    version: 7,
+    version: 8,
     currentLessonId: COURSE_LESSONS[0].id,
     currentDay: 1,
     cards: SEED_CARDS.map((card) => ({ ...card })),
@@ -1367,10 +1367,18 @@ const TTS_PROVIDER_DEFAULTS = {
   },
   minimax: {
     baseUrl: "https://api.minimaxi.com/v1",
-    model: "Speech-2.8-HD",
+    model: "speech-2.8-hd",
     voice: "Charming_Lady",
   },
 };
+
+function normalizeMiniMaxModel(model) {
+  const normalized = String(model || "").trim().toLowerCase();
+  if (normalized === "speech-2.8-hd" || normalized === "speech-2.8-turbo") {
+    return normalized;
+  }
+  return normalized || TTS_PROVIDER_DEFAULTS.minimax.model;
+}
 
 function getTtsProvider() {
   return state.settings.api.ttsProvider === "minimax" ? "minimax" : "openai";
@@ -1619,7 +1627,7 @@ async function createAITTSAudio(text = lessonSpeechText()) {
   const speechBody =
     provider === "minimax"
       ? {
-          model: ttsModel,
+          model: normalizeMiniMaxModel(ttsModel),
           text,
           stream: false,
           voice_setting: {
@@ -2961,7 +2969,7 @@ function renderSettings() {
             <div class="field">
               <label for="api-tts-model">语音模型</label>
               <input class="input" id="api-tts-model" value="${escapeHTML(ttsModelValue)}" placeholder="${ttsDefaults.model}" autocomplete="off" />
-              <p class="field-hint">${ttsProvider === "minimax" ? "推荐 Speech-2.8-HD；追求速度可改用 Speech-2.8-Turbo。" : "例如 gpt-4o-mini-tts。"}</p>
+              <p class="field-hint">${ttsProvider === "minimax" ? "API 模型 ID 使用小写：speech-2.8-hd 或 speech-2.8-turbo。" : "例如 gpt-4o-mini-tts。"}</p>
             </div>
             <div class="field">
               <label for="api-tts-voice">美音声线</label>
@@ -3816,7 +3824,9 @@ function updateSettingsFromForm() {
     document.querySelector("#api-tts-provider")?.value === "minimax" ? "minimax" : "openai";
   const ttsDefaults = TTS_PROVIDER_DEFAULTS[ttsProvider];
   const ttsBaseUrl = document.querySelector("#api-tts-base-url")?.value.trim() || "";
-  const ttsModel = document.querySelector("#api-tts-model")?.value.trim() || ttsDefaults.model;
+  const rawTtsModel = document.querySelector("#api-tts-model")?.value.trim() || ttsDefaults.model;
+  const ttsModel =
+    ttsProvider === "minimax" ? normalizeMiniMaxModel(rawTtsModel) : rawTtsModel;
   const ttsVoice = document.querySelector("#api-tts-voice")?.value || ttsDefaults.voice;
   const ttsGroupId = document.querySelector("#api-tts-group-id")?.value.trim() || "";
   const apiKey = document.querySelector("#api-key")?.value || "";

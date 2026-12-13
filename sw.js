@@ -1,10 +1,10 @@
-const CACHE_NAME = "metro-english-30-v18";
+const CACHE_NAME = "metro-english-30-v19";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./styles.css?v=18",
-  "./curriculum.js?v=18",
-  "./app.js?v=18",
+  "./styles.css?v=19",
+  "./curriculum.js?v=19",
+  "./app.js?v=19",
   "./manifest.webmanifest",
   "./icon.svg",
 ];

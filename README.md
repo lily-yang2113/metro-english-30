@@ -46,7 +46,7 @@ python -m http.server 4173
 - `文本 API Key`：只保存在当前浏览器
 - `语音供应商`：可选 OpenAI 兼容 `/audio/speech` 或 MiniMax T2A v2
 - `语音服务 Base URL`：OpenAI 示例 `https://api.openai.com/v1`；MiniMax 示例 `https://api.minimaxi.com/v1`
-- `语音模型`：OpenAI 可用 `gpt-4o-mini-tts`；MiniMax 可用 `Speech-2.8-HD` 或 `Speech-2.8-Turbo`
+- `语音模型`：OpenAI 可用 `gpt-4o-mini-tts`；MiniMax API 使用 `speech-2.8-hd` 或 `speech-2.8-turbo`
 - `美音声线`：OpenAI 可选 Marin、Cedar 等；MiniMax 可选 `Charming_Lady`、`English_Trustworthy_Man`
 - `语音 API Key`：与文本 Key 分开保存；MiniMax 还需要填写 `Group ID`
 
