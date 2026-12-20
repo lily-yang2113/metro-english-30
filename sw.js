@@ -1,12 +1,12 @@
-const CACHE_NAME = "metro-english-30-v20";
+const CACHE_NAME = "metro-english-30-v21";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./styles.css?v=20",
-  "./curriculum.js?v=20",
-  "./app.js?v=20",
+  "./styles.css?v=21",
+  "./curriculum.js?v=21",
+  "./app.js?v=21",
   "./manifest.webmanifest",
-  "./icon.svg",
+  "./icon-180.png", "./icon-192.png", "./icon-512.png", "./train.png",
 ];
 
 self.addEventListener("install", (event) => {
