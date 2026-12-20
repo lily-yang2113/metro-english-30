@@ -2563,3 +2563,19 @@ body,.app-shell {background:var(--bg)}
 .plan-index,.course-index {border-radius:50%;background:#dcf4ff;color:#126494}
 .plan-item:nth-child(2n) .plan-index {background:#ffefc2;color:#885400}
 .plan-item.done .plan-index {background:#d5faec;color:#006553}
+
+#start-ride {margin-top:16px; background:#00795e;box-shadow:0 5px #005441}
+#ride {color:var(--ink);background:#f5fcfa;border:none;border-radius:26px;width:min(94vw,480px);max-height:91dvh;padding:20px;overscroll-behavior:contain;overflow-wrap:anywhere}
+#ride::backdrop {background:#103e5299}
+#ride header,#ride .rail {display:flex;align-items:center;justify-content:space-between}
+#ride .rail {background:linear-gradient(#ace4d4,#ace4d4) center/100% 6px no-repeat}
+#ride .rail button {border-radius:50%;background:white;border:3px solid #ace4d4;width:44px;height:44px;color:#006553;font-weight:900}
+#ride .rail .here {background:#ffe066;border-color:#fbb632;color:#613b00}
+#ride h2 {margin:16px 0}
+#ride p {font-size:14px;line-height:1.6;margin:12px 0}
+#ride section,#ride article {background:white;border:2px solid var(--line);border-radius:20px;padding:14px;margin-bottom:12px;line-height:1.6}
+#ride section {text-align:center;background:#dcf9ef}
+#ride textarea {width:100%;border:2px solid #9adbc9;border-radius:16px;padding:12px;font:inherit;font-size:16px;line-height:1.5}
+#ride .button {margin:4px 5px 8px 0;padding:0 12px}
+#ride small,#ride footer {display:block;color:#47646c;font-size:13px;margin-top:10px;line-height:1.65}
+
